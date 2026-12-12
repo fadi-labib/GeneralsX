@@ -28,7 +28,10 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
-#if defined(__EMSCRIPTEN__)
+// GeneralsX @build dx8wasm - upstream's browser port (#426) gates its hooks on __EMSCRIPTEN__
+// alone; they belong to its WebGPU/MiniAudio/ASYNCIFY runtime (WebGPUBrowserBridge.cpp, its own
+// main loop) and are not linked into the dx8wasm build, so they also require SAGE_USE_WEBGPU.
+#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
 // GeneralsX @refactor Meeseeks 17/11/2026 Delegate Emscripten browser hooks to Core/GameEngineDevice/WebGPUDevice/WebGPUBrowserBridge.cpp.
 extern "C" {
 void GeneralsXBrowserYield(unsigned int ms);
@@ -1156,13 +1159,13 @@ static void populateRandomStartPosition( GameInfo *game )
 // ------------------------------------------------------------------------------------------------
 void GameLogic::updateLoadProgress( Int progress )
 {
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
 	fprintf(stderr, "GENERALSX_LOAD_PROGRESS %d %d\n", progress, m_loadScreen ? 1 : 0);
 #endif
 	if( m_loadScreen )
 	{
 		m_loadScreen->update( progress );
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
 		GeneralsXBrowserSuspendAudio();
 		GeneralsXBrowserYield(0);
 #endif
@@ -1247,7 +1250,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 #endif
 
 	setLoadingMap( TRUE );
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
 	GeneralsXBrowserYield(250);
 	GeneralsXBrowserSuspendAudio();
 #endif
@@ -1729,7 +1732,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 					fflush(stderr);
 #endif
 					DEBUG_LOG(("ERROR - Unable to read in multiplayer scripts."));
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
 					GeneralsXBrowserResumeAudio();
 #endif
 					return;
@@ -2385,7 +2388,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 		}
 	}
 
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
 	{
 		Int holdTicks = 0;
 		while (GeneralsXBrowserShouldHoldMatch() && holdTicks++ < 9000)
@@ -2460,7 +2463,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			}
 #endif
 			deleteLoadScreen();
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
 			fprintf(stderr, "GENERALSX_LOAD_DONE\n");
 #endif
 
@@ -2608,7 +2611,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	//ReAllows quit menu to work during loading scene
 	//setGameLoading(FALSE);
 	setLoadingMap( FALSE );
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
 	GeneralsXBrowserResumeAudio();
 #endif
 

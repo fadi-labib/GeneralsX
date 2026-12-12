@@ -420,7 +420,9 @@ int main(int argc, char* argv[])
 		// Store window handle globally (cast SDL_Window* to HWND for compatibility)
 		ApplicationHWnd = (HWND)TheSDL3Window;
 		fprintf(stderr, "INFO: SDL3 window created successfully\n");
-#if !defined(SAGE_USE_WEBGPU)
+		// GeneralsX @build dx8wasm - no splash window in the browser: a second SDL window would claim
+		// the canvas (2D surface) that dx8wasm's WebGL2 context needs.
+#if !defined(SAGE_USE_WEBGPU) && !defined(__EMSCRIPTEN__)
 		gx::SDL3SplashScreen::show("Command & Conquer Generals: Zero Hour");
 #endif
 		}

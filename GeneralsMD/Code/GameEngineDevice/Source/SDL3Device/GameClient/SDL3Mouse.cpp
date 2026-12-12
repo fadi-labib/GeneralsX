@@ -394,7 +394,9 @@ AnimatedCursor* SDL3Mouse::loadCursorFromFile(const char* filepath)
 				}
 
 				// GeneralsX @bugfix felipebraz 28/04/2026 Use SDL native animated cursor to ensure frame playback.
-#if !defined(__EMSCRIPTEN__)
+// GeneralsX @build dx8wasm - upstream's WebGPU port skips animated cursors in the browser; the
+// dx8wasm build decodes .ani frames itself (gx_decode_cur_frame) and keeps them animated.
+#if !(defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU))
 				cursor->m_cursor = SDL_CreateAnimatedCursor(frame_infos, frame_index, hot_spot_x, hot_spot_y);
 #endif
 				if (!cursor->m_cursor)
@@ -659,7 +661,9 @@ void SDL3Mouse::setCursor(MouseCursor cursor)
 
 	setCursorDirection(cursor);
 
-#if defined(__EMSCRIPTEN__)
+// GeneralsX @build dx8wasm - WebGPU port only: the dx8wasm build (OffscreenCanvas on a pthread)
+// never relied on SDL mouse focus to set cursors, and gating on it could freeze the cursor.
+#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
 	// Emscripten's SDL_SetCursor is a no-op until the canvas has mouse focus; do not cache m_lastSetCursor before then.
 	if (SDL_GetMouseFocus() == nullptr)
 	{

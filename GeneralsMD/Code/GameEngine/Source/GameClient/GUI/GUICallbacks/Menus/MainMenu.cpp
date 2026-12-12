@@ -805,7 +805,9 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	buttonNetwork = TheWindowManager->winGetWindowFromId( parentMainMenu, networkID );
 	buttonOptions = TheWindowManager->winGetWindowFromId( parentMainMenu, optionsID );
 	buttonExit = TheWindowManager->winGetWindowFromId( parentMainMenu, exitID );
-#if defined(__EMSCRIPTEN__)
+// GeneralsX @build dx8wasm - the dx8wasm web build keeps Exit: it reloads the tab (see the
+// buttonExit handler); only upstream's WebGPU port hides it.
+#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
 	if (buttonExit)
 		buttonExit->winHide(TRUE);
 #endif

@@ -65,7 +65,10 @@
 #ifndef _WIN32
 #include <SDL3/SDL_vulkan.h>
 #endif
-#if defined(__EMSCRIPTEN__)
+// GeneralsX @build dx8wasm - upstream's browser port (#426) gates its hooks on __EMSCRIPTEN__
+// alone; they belong to its WebGPU/MiniAudio/ASYNCIFY runtime (WebGPUBrowserBridge.cpp, its own
+// main loop) and are not linked into the dx8wasm build, so they also require SAGE_USE_WEBGPU.
+#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
 #include <emscripten.h>
 #include "WebGPUDevice/WebGPUD3D8.h"
 #endif
@@ -73,7 +76,7 @@
 #include <cstdlib>
 #include <cstring>
 
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
 extern int __argc;
 extern char **__argv;
 extern void StartPressed();
@@ -458,7 +461,7 @@ void SDL3GameEngine::update(void)
 void SDL3GameEngine::execute(void)
 {
 	fprintf(stderr, "INFO: SDL3GameEngine::execute() - entering main loop\n");
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
 	if (TheGlobalData && TheGlobalData->m_headless) {
 		GameEngine::execute();
 		fprintf(stderr, "INFO: SDL3GameEngine::execute() - exited headless main loop\n");
@@ -473,7 +476,7 @@ void SDL3GameEngine::execute(void)
 #endif
 }
 
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
 static void* s_gxPumpEngine = nullptr;
 static Bool s_gxInFrame = FALSE;
 
