@@ -28,7 +28,8 @@
 
 #pragma once
 
-#ifndef _WIN32
+// GeneralsX @feature fbraz 26/11/2026 Enable SDL3 windowing and input on Windows builds
+#if defined(SAGE_USE_SDL3) || !defined(_WIN32)
 
 #include "Common/GameEngine.h"
 #include "Common/LocalFileSystem.h"
@@ -46,7 +47,6 @@ class StdBIGFileSystem;
 class W3DModuleFactory;
 class W3DGameLogic;
 class W3DGameClient;
-class W3DWebBrowser;
 class W3DFunctionLexicon;
 class W3DRadar;
 class W3DThingFactory;
@@ -95,7 +95,6 @@ public:
 	virtual FunctionLexicon *createFunctionLexicon(void);
 	// GeneralsX @bugfix Copilot 15/04/2026 Match upstream GameEngine pure-virtual signatures after sync.
 	virtual Radar *createRadar(Bool dummy);
-	virtual WebBrowser *createWebBrowser(void);
 	virtual ParticleSystemManager* createParticleSystemManager(Bool dummy);
 	virtual AudioManager *createAudioManager(Bool dummy);
 

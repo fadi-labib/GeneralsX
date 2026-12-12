@@ -158,6 +158,9 @@ public:
 
 	static Bool isMovieAbortRequested();
 
+	void setDrawingEnabled( Bool enabled ) { m_drawingEnabled = enabled; }
+	Bool isDrawingEnabled() const { return m_drawingEnabled; }
+
 protected:
 
 	// snapshot methods
@@ -183,6 +186,7 @@ private:
 
 	Intro* m_intro;
 	UnsignedInt m_renderedObjectCount;													///< Keeps track of the number of rendered objects -- resets each frame.
+	Bool m_drawingEnabled;
 
 	//---------------------------------------------------------------------------
 
@@ -196,7 +200,6 @@ private:
 	virtual Keyboard *createKeyboard() = 0;								///< factory for the keyboard
 	virtual Mouse *createMouse() = 0;											///< factory for the mouse
 	virtual SnowManager *createSnowManager() = 0;
-	virtual void setFrameRate(Real msecsPerFrame) = 0;
 
 	// ----------------------------------------------------------------------------------------------
 	struct DrawableTOCEntry

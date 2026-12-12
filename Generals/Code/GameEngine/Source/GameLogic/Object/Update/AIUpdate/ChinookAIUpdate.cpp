@@ -671,7 +671,8 @@ public:
 			if (m_ropes[i].ropeDrawable)
 			{
 				const UnsignedInt ROPE_EXPIRATION_TIME = LOGICFRAMES_PER_SECOND * 5;
-				const Real initialSpeed = TheGlobalData->m_gravity * 30;	// give it a little kick
+				// GeneralsX @feature Captain97r 26/11/2026 Convert rope release velocity to the simulation timestep.
+				const Real initialSpeed = TheGlobalData->m_gravity * LOGICFRAMES_PER_SECONDS_REAL;	// give it a little kick
 				setRopeSpeed(m_ropes[i].ropeDrawable, initialSpeed, d->m_ropeDropSpeed, TheGlobalData->m_gravity);
 				m_ropes[i].ropeDrawable->setExpirationDate(now + ROPE_EXPIRATION_TIME);
 				m_ropes[i].ropeDrawable = nullptr; // we're done with it, so null it so we won't save it
@@ -833,17 +834,17 @@ ChinookAIUpdateModuleData::ChinookAIUpdateModuleData()
 	m_ropeColor.red = 0.9f;
 	m_ropeColor.green = 0.8f;
 	m_ropeColor.blue = 0.7f;
-	m_perRopeDelayMin = 0x7fffffff;
-	m_perRopeDelayMax = 0x7fffffff;
+	m_perRopeDelayMin.setFixedValue(0x7fffffff);
+	m_perRopeDelayMax.setFixedValue(0x7fffffff);
 	m_ropeName = "GenericRope";
 	m_waitForRopesToDrop = true;
 	m_minDropHeight = 30.0f;
 	m_ropeFinalHeight = 0.0f;
-	m_ropeDropSpeed = 1e10f;		// um, fast.
+	m_ropeDropSpeed.setFixedValue(1e10f);		// um, fast.
 	m_rappelSpeed = WWMath::Fabs(TheGlobalData->m_gravity) * LOGICFRAMES_PER_SECOND * 0.5f;
 	m_ropeWobbleLen = 10.0f;
 	m_ropeWobbleAmp = 1.0f;
-	m_ropeWobbleRate = 0.1f;
+	m_ropeWobbleRate.setFixedValue(0.1f);
 }
 
 //-------------------------------------------------------------------------------------------------

@@ -28,6 +28,15 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#if defined(__EMSCRIPTEN__)
+// GeneralsX @refactor Meeseeks 17/11/2026 Delegate Emscripten browser hooks to Core/GameEngineDevice/WebGPUDevice/WebGPUBrowserBridge.cpp.
+extern "C" {
+void GeneralsXBrowserYield(unsigned int ms);
+void GeneralsXBrowserSuspendAudio(void);
+void GeneralsXBrowserResumeAudio(void);
+int GeneralsXBrowserShouldHoldMatch(void);
+}
+#endif
 
 #ifndef _WIN32
 #include <fenv.h>
@@ -60,7 +69,6 @@
 #include "Common/LatchRestore.h"
 #include "Common/MapObject.h"
 #include "Common/MultiplayerSettings.h"
-#include "Common/OSDisplay.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -125,12 +133,14 @@
 #include "Common/DataChunk.h"
 #include "GameLogic/Scripts.h"
 
+#if defined(SAGE_USE_GAMESPY)
 #include "GameNetwork/GameSpy/BuddyThread.h"
 #include "GameNetwork/GameSpy/PeerDefs.h"
+#include "GameNetwork/GameSpy/PersistentStorageThread.h"
+#endif
 #include "GameNetwork/GameSpy/ThreadUtils.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/NetworkInterface.h"
-#include "GameNetwork/GameSpy/PersistentStorageThread.h"
 #if defined(SAGE_USE_NGMP)
 #include "GameNetwork/GeneralsOnline/NGMPGame.h"
 #include "GameNetwork/GeneralsOnline/OnlineServices_Manager.h"
@@ -698,9 +708,11 @@ LoadScreen *GameLogic::getLoadScreen( Bool loadingSaveGame )
 	case GAME_REPLAY:
 		return NEW ShellGameLoadScreen;
 		break;
+#if defined(SAGE_USE_GAMESPY) || defined(SAGE_USE_NGMP)
 	case GAME_INTERNET:
 		return NEW GameSpyLoadScreen;
 		break;
+#endif
 	case GAME_NONE:
 	default:
 		return nullptr;
@@ -1144,9 +1156,17 @@ static void populateRandomStartPosition( GameInfo *game )
 // ------------------------------------------------------------------------------------------------
 void GameLogic::updateLoadProgress( Int progress )
 {
-
+#if defined(__EMSCRIPTEN__)
+	fprintf(stderr, "GENERALSX_LOAD_PROGRESS %d %d\n", progress, m_loadScreen ? 1 : 0);
+#endif
 	if( m_loadScreen )
+	{
 		m_loadScreen->update( progress );
+#if defined(__EMSCRIPTEN__)
+		GeneralsXBrowserSuspendAudio();
+		GeneralsXBrowserYield(0);
+#endif
+	}
 
 	if (TheGameEngine->getQuitting() || m_quitToDesktopAfterMatch)
 	{
@@ -1172,7 +1192,7 @@ void GameLogic::updateDisplayBusyState()
 	const Bool busySystem = isInInteractiveGame() && !isGamePaused();
 	const Bool busyDisplay = busySystem && !TheGlobalData->m_headless;
 
-	OSDisplaySetBusyState(busyDisplay, busySystem);
+	TheGameEngine->setBusyState(busyDisplay, busySystem);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1227,6 +1247,10 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 #endif
 
 	setLoadingMap( TRUE );
+#if defined(__EMSCRIPTEN__)
+	GeneralsXBrowserYield(250);
+	GeneralsXBrowserSuspendAudio();
+#endif
 
 	if( loadingSaveGame == FALSE )
 	{
@@ -1307,11 +1331,13 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			TheGameInfo = TheNGMPGame;
 		}
 #endif
+#if defined(SAGE_USE_GAMESPY)
 		else
 		{
 			DEBUG_LOG(("Starting gamespy game"));
 			TheGameInfo = TheGameSpyGame;	/// @todo: MDC add back in after demo
 		}
+#endif
 	}
 	else
 	{
@@ -1582,6 +1608,10 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 					case SLOT_EASY_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_EASY); break;
 					case SLOT_MED_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_NORMAL); break;
 					case SLOT_BRUTAL_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD); break;
+					case SLOT_MAVERICK_AI :
+						d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD);
+						d.setBool(TheKey_skirmishMaverickAI, true);
+						break;
 					default: break;	 // no setting.
 				}
 			}
@@ -1699,6 +1729,9 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 					fflush(stderr);
 #endif
 					DEBUG_LOG(("ERROR - Unable to read in multiplayer scripts."));
+#if defined(__EMSCRIPTEN__)
+					GeneralsXBrowserResumeAudio();
+#endif
 					return;
 				}
 				ScriptList *scripts[MAX_PLAYER_COUNT];
@@ -2311,6 +2344,26 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 				localPlayer->setPlayerRelationship(thatPlayer, rel);
 			}
 		}
+
+		// GeneralsX @feature fbraz3 12/05/2026 Enable Maverick AI and permanent map reveal (maphack) for enemy Generals in Challenge Maverick mode
+		if (!loadingSaveGame && localPlayer && TheChallengeGenerals && TheChallengeGenerals->isMaverickMode())
+		{
+			for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+			{
+				Player *thatPlayer = ThePlayerList->getNthPlayer(i);
+				if (!thatPlayer || thatPlayer == localPlayer)
+					continue;
+				if (thatPlayer->getPlayerType() == PLAYER_COMPUTER &&
+					localPlayer->getRelationship(thatPlayer->getDefaultTeam()) == ENEMIES)
+				{
+					thatPlayer->setMaverickAIPlayer(TRUE);
+					if (ThePartitionManager)
+					{
+						ThePartitionManager->revealMapForPlayerPermanently(thatPlayer->getPlayerIndex());
+					}
+				}
+			}
+		}
 	}
 
 
@@ -2331,6 +2384,17 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			}
 		}
 	}
+
+#if defined(__EMSCRIPTEN__)
+	{
+		Int holdTicks = 0;
+		while (GeneralsXBrowserShouldHoldMatch() && holdTicks++ < 9000)
+		{
+			updateLoadProgress(101);
+			GeneralsXBrowserYield(100);
+		}
+	}
+#endif
 
 	updateLoadProgress(LOAD_PROGRESS_END);
 
@@ -2396,6 +2460,9 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			}
 #endif
 			deleteLoadScreen();
+#if defined(__EMSCRIPTEN__)
+			fprintf(stderr, "GENERALSX_LOAD_DONE\n");
+#endif
 
 	}
 
@@ -2512,6 +2579,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 #endif
 	TheWritableGlobalData->m_loadScreenRender = FALSE;	///< mark to resume rendering as normal
 
+#if defined(SAGE_USE_GAMESPY)
 	// if we're in a gamespy game, mark us as playing
 	if (TheGameSpyBuddyMessageQueue && TheGameSpyGame && isInInternetGame())
 	{
@@ -2523,6 +2591,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			ARRAY_SIZE(req.arg.status.locationString));
 		TheGameSpyBuddyMessageQueue->addRequest(req);
 	}
+#endif
 
   if( loadingSaveGame == FALSE )
   {
@@ -2539,16 +2608,21 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	//ReAllows quit menu to work during loading scene
 	//setGameLoading(FALSE);
 	setLoadingMap( FALSE );
+#if defined(__EMSCRIPTEN__)
+	GeneralsXBrowserResumeAudio();
+#endif
 
 #ifdef DUMP_PERF_STATS
 	GetPrecisionTimer(&endTime64);
 	DEBUG_LOG(("Total startnewgame=%f", ((double)(endTime64-startTime64)/(double)(freq64)*1000.0)));
 #endif
 
+#if defined(SAGE_USE_GAMESPY)
 	//Assume that getting this far means we've successfully entered an online game.
 	//Add an additional disconnection to player stats in case he doesn't complete this game. -MW
 	if (TheGameSpyInfo)
 		TheGameSpyInfo->updateAdditionalGameSpyDisconnections(1);
+#endif
 
 
   if ( isInReplayGame() && TheInGameUI && TheGameText )
@@ -3340,6 +3414,13 @@ void GameLogic::friend_awakenUpdateModule(Object* obj, UpdateModulePtr u, Unsign
 	{
 		if (idx < 0 || idx >= m_sleepyUpdates.size())
 		{
+			// GeneralsX @bugfix fbraz3 28/11/2026 During savegame load, UpdateModule::xfer resets m_indexInLogic to -1
+			// until GameLogic::loadPostProcess rebuilds m_sleepyUpdates. Record the wake frame instead of crashing (#239).
+			if (idx == -1 && TheGameState != nullptr && TheGameState->isInLoadGame())
+			{
+				u->friend_setNextCallFrame(whenToWakeUp);
+				return;
+			}
 			RELEASE_CRASH("fatal error! sleepy update module illegal index.");
 			return;
 		}
@@ -4019,9 +4100,12 @@ void GameLogic::update()
 	if (generateForMP && m_frame == 0 && rts::isMultiplayerGame(TheRecorder->getGameMode()))
 		generateForMP = FALSE;
 #endif
+	// GeneralsX @bugfix Captain97r 26/11/2026 Use the file's interval only during playback, so the next game retains its configured cadence.
+	const bool isPlayback = TheRecorder && TheRecorder->isPlaybackMode();
+	const Int soloCRCInterval = isPlayback ? TheRecorder->getGameInfo()->getCRCInterval() : GameInfo::clampCRCInterval(REPLAY_CRC_INTERVAL);
 #ifdef DEBUG_CRC
-	Bool generateForSolo = isSoloGameOrReplay && ((m_frame && (m_frame%100 == 0)) ||
-		(getFrame() >= TheCRCFirstFrameToLog && getFrame() < TheCRCLastFrameToLog && ((m_frame % REPLAY_CRC_INTERVAL) == 0)));
+	Bool generateForSolo = isSoloGameOrReplay && ((m_frame && (m_frame % GameInfo::defaultCRCInterval == 0)) ||
+		(getFrame() >= TheCRCFirstFrameToLog && getFrame() < TheCRCLastFrameToLog && ((m_frame % soloCRCInterval) == 0)));
 #elif defined(__EMSCRIPTEN__)
 	// Perf: getCRC(CRC_RECALC) walks ALL objects (O(objects)) every REPLAY_CRC_INTERVAL(=100)
 	// frames -> a periodic in-game hitch (~2ms @500 units, rising) felt as stutter during play.
@@ -4029,10 +4113,12 @@ void GameLogic::update()
 	// xferSnapshot only hash object state), used solely for replay-determinism verification, which
 	// this browser port does not play back. Fire it 6x less often to smooth frame time. MP is
 	// unaffected (that path uses generateForMP -> getCRCInterval()). Set 1 to restore stock cadence.
-	const Int wasmSoloCrcInterval = REPLAY_CRC_INTERVAL * 6;   // 100 -> 600 frames (~20s @30fps logic)
+	// Based on upstream's soloCRCInterval (= REPLAY_CRC_INTERVAL when recording, the replay
+	// file's interval during playback) since the 2026-12 merge.
+	const Int wasmSoloCrcInterval = soloCRCInterval * 6;   // 100 -> 600 frames (~20s @30fps logic)
 	Bool generateForSolo = isSoloGameOrReplay && ((m_frame % wasmSoloCrcInterval) == 0);
 #else
-	Bool generateForSolo = isSoloGameOrReplay && ((m_frame % REPLAY_CRC_INTERVAL) == 0);
+	Bool generateForSolo = isSoloGameOrReplay && ((m_frame % soloCRCInterval) == 0);
 #endif // DEBUG_CRC
 
 #ifdef __EMSCRIPTEN__
@@ -4045,7 +4131,6 @@ void GameLogic::update()
 		// TheSuperHackers @tweak Caball009 30/09/2026 Playback CRC is now separate from regular CRC,
 		// removing the need for the second parameter used to distinguish them. Older clients can still
 		// parse newer replays because GameMessage::getArgument returns false for the missing playback argument.
-		const bool isPlayback = TheRecorder && TheRecorder->isPlaybackMode();
 		const GameMessage::Type msgType = isPlayback ? GameMessage::MSG_LOGIC_CRC_PLAYBACK : GameMessage::MSG_LOGIC_CRC;
 		GameMessage *msg = newInstance(GameMessage)(msgType);
 		msg->appendIntegerArgument(m_CRC);

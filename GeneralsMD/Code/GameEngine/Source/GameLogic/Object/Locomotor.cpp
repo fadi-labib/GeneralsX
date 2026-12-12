@@ -312,19 +312,19 @@ static void calcDirectionToApplyThrust(
 LocomotorTemplate::LocomotorTemplate()
 {
 	// these values mean "make the same as undamaged if not explicitly specified"
-	m_maxSpeedDamaged = -1.0f;
-	m_maxTurnRateDamaged = -1.0f;
-	m_accelerationDamaged = -1.0f;
-	m_liftDamaged = -1.0f;
+	m_maxSpeedDamaged.setFixedValue(-1.0f);
+	m_maxTurnRateDamaged.setFixedValue(-1.0f);
+	m_accelerationDamaged.setFixedValue(-1.0f);
+	m_liftDamaged.setFixedValue(-1.0f);
 
 	m_surfaces = 0;
 	m_maxSpeed = 0.0f;
 	m_maxTurnRate = 0.0f;
 	m_acceleration = 0.0f;
 	m_lift = 0.0f;
-	m_braking = BIGNUM;
+	m_braking.setFixedValue(BIGNUM);
 	m_minSpeed = 0.0f;
-	m_minTurnSpeed = BIGNUM;
+	m_minTurnSpeed.setFixedValue(BIGNUM);
 #if USE_RETAIL_PHYSICS_FORWARD_SPEED_AVERAGE()
 	m_speedScale = DiagonalCompensation2D;
 #endif
@@ -336,7 +336,7 @@ LocomotorTemplate::LocomotorTemplate()
 	m_circlingRadius = 0;
 
 	m_maxThrustAngle = 0;
-	m_speedLimitZ = 999999.0f;
+	m_speedLimitZ.setFixedValue(999999.0f);
 	m_extra2DFriction = 0.0f;
 
 	m_accelPitchLimit = 0;
@@ -424,12 +424,12 @@ void LocomotorTemplate::validate()
 		if (m_minSpeed <= 0.0f)
 		{
 			DEBUG_CRASH(("WINGS should always have positive minSpeeds (otherwise, they hover)"));
-			m_minSpeed = 0.01f;
+			m_minSpeed.setFixedValue(0.01f);
 		}
 		if (m_minTurnSpeed <= 0.0f)
 		{
 			DEBUG_CRASH(("WINGS should always have positive minTurnSpeed"));
-			m_minTurnSpeed = 0.01f;
+			m_minTurnSpeed.setFixedValue(0.01f);
 		}
 	}
 
@@ -446,19 +446,19 @@ void LocomotorTemplate::validate()
 		{
 			// if one of these was omitted, it defaults to zero... just quietly heal it here, rather than crashing
 			DEBUG_LOG(("THRUST locos may not have zero m_maxSpeed; healing..."));
-			m_maxSpeed = 0.01f;
+			m_maxSpeed.setFixedValue(0.01f);
 		}
 		if (m_maxSpeedDamaged <= 0.0f)
 		{
 			// if one of these was omitted, it defaults to zero... just quietly heal it here, rather than crashing
 			DEBUG_LOG(("THRUST locos may not have zero m_maxSpeedDamaged; healing..."));
-			m_maxSpeedDamaged = 0.01f;
+			m_maxSpeedDamaged.setFixedValue(0.01f);
 		}
 		if (m_minSpeed <= 0.0f)
 		{
 			// if one of these was omitted, it defaults to zero... just quietly heal it here, rather than crashing
 			DEBUG_LOG(("THRUST locos may not have zero m_minSpeed; healing..."));
-			m_minSpeed = 0.01f;
+			m_minSpeed.setFixedValue(0.01f);
 		}
 	}
 
@@ -510,12 +510,6 @@ Real LocomotorTemplate::scaleSpeed(Real speed) const
 }
 
 //-------------------------------------------------------------------------------------------------
-static void parseFrictionPerSec( INI* ini, void * /*instance*/, void *store, const void* /*userData*/ )
-{
-	Real fricPerSec = INI::scanReal(ini->getNextToken());
-	Real fricPerFrame = fricPerSec * SECONDS_PER_LOGICFRAME_REAL;
-	*(Real *)store = fricPerFrame;
-}
 
 //-------------------------------------------------------------------------------------------------
 const FieldParse* LocomotorTemplate::getFieldParse() const
@@ -537,7 +531,7 @@ const FieldParse* LocomotorTemplate::getFieldParse() const
 		{ "PreferredHeight", INI::parseReal, nullptr, offsetof(LocomotorTemplate, m_preferredHeight) },
 		{ "PreferredHeightDamping", INI::parseReal, nullptr, offsetof(LocomotorTemplate, m_preferredHeightDamping) },
 		{ "CirclingRadius", INI::parseReal, nullptr, offsetof(LocomotorTemplate, m_circlingRadius) },
-		{ "Extra2DFriction", parseFrictionPerSec, nullptr, offsetof(LocomotorTemplate, m_extra2DFriction) },
+		{ "Extra2DFriction", INI::parseVelocityReal, nullptr, offsetof(LocomotorTemplate, m_extra2DFriction) },
 		{ "SpeedLimitZ", INI::parseVelocityReal, nullptr, offsetof(LocomotorTemplate, m_speedLimitZ) },
 		{ "MaxThrustAngle", INI::parseAngleReal, nullptr, offsetof(LocomotorTemplate, m_maxThrustAngle) },		// yes, angle, not angular-vel
 		{ "ZAxisBehavior", INI::parseIndexList, TheLocomotorBehaviorZNames, offsetof(LocomotorTemplate, m_behaviorZ) },
@@ -1036,7 +1030,8 @@ void Locomotor::setPhysicsOptions(Object* obj)
 	}
 
 	// crank up the friction in ultra-accurate mode to increase movement precision.
-	const Real EXTRA_FRIC = 0.5f;
+	// GeneralsX @feature Codex 22/11/2026 Express friction and flight thresholds at the selected step size.
+	const Real EXTRA_FRIC = logicRateFromBaseRate(0.5f);
 	Real extraExtraFriction = getFlag(ULTRA_ACCURATE) ? EXTRA_FRIC : 0.0f;
 	physics->setExtraFriction(m_template->m_extra2DFriction + extraExtraFriction);
 	physics->setAllowAirborneFriction(getApply2DFrictionWhenAirborne());	// you'd think we wouldn't want friction in the air, but it's needed for realistic behavior.
@@ -1120,9 +1115,10 @@ void Locomotor::locoUpdate_moveTowardsPosition(Object* obj, const Coord3D& goalP
 		heightAboveSurface -= obj->getCarrierDeckHeight();
 	}
 
-	if (heightAboveSurface > -(3*3)*TheGlobalData->m_gravity)
+	const Int airborneFrames = logicFramesFromBaseFrames(3);
+	if (heightAboveSurface > -(airborneFrames * airborneFrames) * TheGlobalData->m_gravity)
 	{
-		// If we get high enough to stay up for 3 frames, then we left the ground.
+		// If we get high enough to stay up for three retail frames, then we left the ground.
 		treatAsAirborne = true;
 	}
 	// We apply a zero acceleration to all units, as the call to
@@ -1447,8 +1443,12 @@ void Locomotor::moveTowardsPositionWheels(Object* obj, PhysicsBehavior *physics,
 
 
 
-	Real slowDownTime = actualSpeed / getBraking() + 1.0f;
-	Real slowDownDist = (actualSpeed/1.5f) * slowDownTime + actualSpeed;
+	const Real brakingLeadFrames = logicFramesFromBaseFrames(1);
+	// GeneralsX @bugfix Codex 26/11/2026 Avoid an undefined braking time for immobile locomotors in the experimental build.
+	const Real braking = getBraking();
+	const Real brakingTime = LOGICFRAMES_PER_SECOND != BaseFps && braking <= 0.0f ? 0.0f : actualSpeed / braking;
+	Real slowDownTime = brakingTime + brakingLeadFrames;
+	Real slowDownDist = (actualSpeed/1.5f) * slowDownTime + actualSpeed * brakingLeadFrames;
 	Real effectiveSlowDownDist = slowDownDist;
 	if (effectiveSlowDownDist < 1*PATHFIND_CELL_SIZE) {
 		effectiveSlowDownDist = 1*PATHFIND_CELL_SIZE;
@@ -2160,7 +2160,7 @@ Real Locomotor::calcLiftToUseAtPt(Object* obj, PhysicsBehavior *physics, Real cu
 		maxAccel = (curVelZ < 0) ? maxNetLift : TheGlobalData->m_gravity;
 	// see how far we need to slow to dead stop, given max braking
 	Real desiredAccel;
-	const Real TINY_ACCEL = 0.001f;
+	const Real TINY_ACCEL = logicAccelerationFromBaseAcceleration(0.001f);
 	if (WWMath::Fabs(maxAccel) > TINY_ACCEL)
 	{
 		Real deltaZ = preferredHeight - curZ;

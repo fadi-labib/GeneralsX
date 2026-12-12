@@ -962,7 +962,7 @@ ControlBar::ControlBar()
 	m_animateWindowManager = nullptr;
 	m_generalsScreenAnimate = nullptr;
 	m_animateWindowManagerForGenShortcuts = nullptr;
-	m_flash = FALSE;
+	m_commandFlashTimeAccumulator = 0.0f;
 	m_toggleButtonUpIn = nullptr;
 	m_toggleButtonUpOn = nullptr;
 	m_toggleButtonUpPushed = nullptr;
@@ -1355,6 +1355,14 @@ void ControlBar::reset()
 		m_animateDownWindow = nullptr;
 	}
 
+	for( size_t i = 0; i < ARRAY_SIZE(m_commandWindows); ++i )
+	{
+		if( m_commandWindows[ i ] )
+		{
+			GadgetButtonSetData( m_commandWindows[ i ], nullptr );
+		}
+	}
+
 	// Remove any overridden sets.
 	CommandSet *set, *nextSet;
 	set = m_commandSets;
@@ -1382,6 +1390,8 @@ void ControlBar::reset()
 		if (button == m_commandButtons) {
 			possibleAdjustment = TRUE;
 		}
+
+		button->setFlashCount(0);
 
 		Overridable *stillValid = button->deleteOverrides();
 		if (stillValid == nullptr && possibleAdjustment) {
@@ -1488,11 +1498,19 @@ void ControlBar::update()
 	}
 
 
-	// check flashing
-	if( m_flash )
+	// TheSuperHackers @tweak bobtista 12/11/2026 Flash on a wall-clock cycle so the rate is independent of render frame rate and logic time scale.
+	const Real flashIntervalSeconds = 10.0f / (Real)BaseFps;
+	m_commandFlashTimeAccumulator += TheFramePacer->getUpdateTime();
+	const Bool flashStep = m_commandFlashTimeAccumulator >= flashIntervalSeconds;
+	while( m_commandFlashTimeAccumulator >= flashIntervalSeconds )
+	{
+		m_commandFlashTimeAccumulator -= flashIntervalSeconds;
+	}
+
+	if( flashStep )
 	{
 		// go through all the command buttons to see which one needs to flash
-		for( Int i = 0; i < MAX_COMMANDS_PER_SET; ++i )
+		for( size_t i = 0; i < ARRAY_SIZE(m_commandWindows); ++i )
 		{
 			GameWindow *button = m_commandWindows[ i ];
 			if( button != nullptr)
@@ -1500,7 +1518,7 @@ void ControlBar::update()
 				const CommandButton *commandButton = (const CommandButton *)GadgetButtonGetData(button);
 				if( commandButton != nullptr )
 				{
-					if( commandButton->getFlashCount() > 0 && TheGameClient->getFrame() % 10 == 0 )
+					if( commandButton->getFlashCount() > 0 )
 					{
 						if( commandButton->getFlashCount() % 2 == 0 )
 						{
@@ -1511,10 +1529,6 @@ void ControlBar::update()
 						{
 							commandButton->setFlashCount(commandButton->getFlashCount() - 1);
 							button->winClearStatus( WIN_STATUS_FLASHING );
-							if( commandButton->getFlashCount() == 0 )
-							{
-								setFlash( FALSE );
-							}
 						}
 					}
 				}
@@ -3102,7 +3116,13 @@ void ControlBar::setLowControlBarConfig()
 	ICoord2D pos;
 	pos.x = m_defaultControlBarPosition.x;
 	pos.y = TheDisplay->getHeight() - .1 * TheDisplay->getHeight();
-	setFullViewportHeight();
+	// GeneralsX @tweak ClaudeCode 22/11/2026 With the centred UI rect the world is already drawn at full height
+	// behind the bar, so lowering the bar only needs to move the bar. Keeping the camera framing avoids the
+	// picture jumping down. Without the centred UI rect the view grows as before.
+	if (TheDisplay->getUILayoutOriginX() > 0)
+		setScaledViewportHeight();
+	else
+		setFullViewportHeight();
 	m_contextParent[ CP_MASTER ]->winSetPosition(pos.x, pos.y);
 	m_contextParent[ CP_MASTER ]->winHide(FALSE);
 	setUpDownImages();
@@ -3292,6 +3312,20 @@ void ControlBar::initSpecialPowershortcutBar( Player *player)
 	tempName.concat(":GenPowersShortcutBarParent");
 	NameKeyType id = TheNameKeyGenerator->nameToKey( tempName );
 	m_specialPowerShortcutParent = TheWindowManager->winGetWindowFromId( nullptr, id );//m_scienceLayout->getFirstWindow();
+
+	// GeneralsX @tweak ClaudeCode 22/11/2026 The shortcut bar sits at the right edge of its layout. With the
+	// centred UI rect that edge is in the middle of an ultrawide display, on top of the game world. Move the
+	// bar out by the width of the side margin so it stays at the right edge of the display.
+	if (m_specialPowerShortcutParent && m_specialPowerShortcutParent->winGetParent() == nullptr)
+	{
+		const Int sideMargin = TheDisplay->getUILayoutOriginX();
+		if (sideMargin > 0)
+		{
+			Int x, y;
+			m_specialPowerShortcutParent->winGetPosition(&x, &y);
+			m_specialPowerShortcutParent->winSetPosition(x + sideMargin, y);
+		}
+	}
 
 	tempName = layoutName;
 	tempName.concat(":ButtonCommand%d");
@@ -3843,20 +3877,35 @@ void ControlBar::hideSpecialPowerShortcut()
 
 void ControlBar::setFullViewportHeight()
 {
+	TheTacticalView->setFramingHeight(0);
 	TheTacticalView->setHeight(TheDisplay->getHeight());
 }
 
 void ControlBar::setScaledViewportHeight()
 {
+	const Int scaledHeight = TheDisplay->getHeight() * TheGlobalData->m_viewportHeightScale;
+
+	// GeneralsX @feature ClaudeCode 22/11/2026 When the control bar is laid out in the centred UI rect it no longer
+	// spans the display, so the world stays visible on both sides of it. Draw the view at full height and
+	// only frame the camera for the scaled height, instead of leaving black areas beside the bar.
+	if (TheDisplay->getUILayoutOriginX() > 0)
+	{
+		TheTacticalView->setFramingHeight(scaledHeight);
+		TheTacticalView->setHeight(TheDisplay->getHeight());
+	}
+	else
+	{
+		TheTacticalView->setFramingHeight(0);
 #ifdef __EMSCRIPTEN__
-	// At the web build's non-standard 4:3 internal resolution (e.g. 1440x1080 from the
-	// widescreen 4:3 injection), the scaled tactical viewport (0.80*H) clips above where
-	// the control-bar frame begins, leaving a black band. Render the tactical view
-	// full-height; the SEE_THRU control-bar window overlays the bottom, so no gap appears.
-	TheTacticalView->setHeight(TheDisplay->getHeight());
+		// At the web build's non-standard 4:3 internal resolution (e.g. 1440x1080 from the
+		// widescreen 4:3 injection), the scaled tactical viewport (0.80*H) clips above where
+		// the control-bar frame begins, leaving a black band. Render the tactical view
+		// full-height; the SEE_THRU control-bar window overlays the bottom, so no gap appears.
+		TheTacticalView->setHeight(TheDisplay->getHeight());
 #else
-	TheTacticalView->setHeight(TheDisplay->getHeight() * TheGlobalData->m_viewportHeightScale);
+		TheTacticalView->setHeight(scaledHeight);
 #endif
+	}
 }
 
 // GeneralsX @bugfix w1semannn 07/06/2026 Fix tooltip height clipping with Unicode fonts (Issue #153)

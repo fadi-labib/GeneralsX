@@ -33,8 +33,6 @@
  *                    $Revision:: 32                                                          $*
  *                                                                                             *
  * 06/26/02 KM Matrix name change to avoid MAX conflicts                                       *
- *---------------------------------------------------------------------------------------------*
- * Functions:                                                                                  *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 
@@ -285,48 +283,12 @@ static void Init_Shaders()
 }
 
 /*
-** Derived INI to support Vector4
+** Reads four comma separated floats from an INI entry
 */
-class DazzleINIClass : public INIClass {
-public:
-	DazzleINIClass(FileClass & file) : INIClass(file) {}
-	const Vector2	Get_Vector2(char const *section, char const *entry, const Vector2 & defvalue = Vector2(0,0) );
-	const Vector3	Get_Vector3(char const *section, char const *entry, const Vector3 & defvalue = Vector3(0,0,0) );
-	const Vector4	Get_Vector4(char const *section, char const *entry, const Vector4 & defvalue = Vector4(0,0,0,0) ) const;
-};
-
-const Vector2 DazzleINIClass::Get_Vector2(char const *section, char const *entry, const Vector2 & defvalue)
+static Vector4 Get_INI_Vector4(const INIClass& ini, const char* section, const char* entry, const Vector4& defvalue)
 {
 	if (section != nullptr && entry != nullptr) {
-		INIEntry * entryptr = Find_Entry(section, entry);
-		if (entryptr && entryptr->Value != nullptr) {
-			Vector2	ret;
-			if ( sscanf( entryptr->Value, "%f,%f", &ret[0], &ret[1] ) == 2 ) {
-				return ret;
-			}
-		}
-	}
-	return defvalue;
-}
-
-const Vector3 DazzleINIClass::Get_Vector3(char const *section, char const * entry, const Vector3 & defvalue )
-{
-	if (section != nullptr && entry != nullptr) {
-		INIEntry * entryptr = Find_Entry(section, entry);
-		if (entryptr && entryptr->Value != nullptr) {
-			Vector3	ret;
-			if ( sscanf( entryptr->Value, "%f,%f,%f", &ret[0], &ret[1], &ret[2] ) == 3 ) {
-				return ret;
-			}
-		}
-	}
-	return defvalue;
-}
-
-const Vector4 DazzleINIClass::Get_Vector4(char const *section, char const *entry, const Vector4 & defvalue) const
-{
-	if (section != nullptr && entry != nullptr) {
-		INIEntry * entryptr = Find_Entry(section, entry);
+		INIEntry * entryptr = ini.Find_Entry(section, entry);
 		if (entryptr && entryptr->Value != nullptr) {
 			Vector4	ret;
 			if ( sscanf( entryptr->Value, "%f,%f,%f,%f", &ret[0], &ret[1], &ret[2], &ret[3] ) == 4 ) {
@@ -587,9 +549,8 @@ void DazzleRenderObjClass::Init_From_INI(const INIClass* ini)
 			TPoint3D<float> tp=ini->Get_Point(section_name,tmp_name,TPoint3D<float>(1.0f,1.0f,1.0f));
 			lic.flare_colors[flare]=Vector3(tp.X,tp.Y,tp.Z);
 			// Flare uv
-			const DazzleINIClass* dini=reinterpret_cast<const DazzleINIClass*>(ini);
 			tmp_name.Format("%s%d",FLARE_UV_STRING,flare+1);
-			lic.flare_uv[flare]=dini->Get_Vector4(section_name,tmp_name,Vector4(0.0f,0.0f,1.0f,1.0f));
+			lic.flare_uv[flare]=Get_INI_Vector4(*ini,section_name,tmp_name,Vector4(0.0f,0.0f,1.0f,1.0f));
 		}
 		lic.type=entry;
 
@@ -1169,7 +1130,7 @@ void DazzleRenderObjClass::Render_Dazzle(CameraClass* camera)
 		return;
 	}
 
-	DX8Wrapper::Set_Vertex_Buffer(vb_access);
+	Renderer::Set_Vertex_Buffer(vb_access);
 
 	DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8,poly_count*3);
 	{
@@ -1192,24 +1153,24 @@ void DazzleRenderObjClass::Render_Dazzle(CameraClass* camera)
 	Renderer::Set_Transform(RenderTransform_Projection,Matrix4x4(true));
 
 	if (halo_poly_count) {
-		DX8Wrapper::Set_Index_Buffer(ib_access,dazzle_vertex_count);
-		DX8Wrapper::Set_Shader(default_halo_shader);
-		DX8Wrapper::Set_Texture(0,types[type]->Get_Halo_Texture());
-		DX8Wrapper::Draw_Triangles(0,halo_poly_count,0,vertex_count);
+		Renderer::Set_Index_Buffer(ib_access,dazzle_vertex_count);
+		Renderer::Set_Shader(default_halo_shader);
+		Renderer::Set_Texture(0,types[type]->Get_Halo_Texture());
+		Renderer::Draw_Triangles(0,halo_poly_count,0,vertex_count);
 	}
 
 	if (dazzle_poly_count) {
-		DX8Wrapper::Set_Index_Buffer(ib_access,0);
-		DX8Wrapper::Set_Shader(default_dazzle_shader);
-		DX8Wrapper::Set_Texture(0,types[type]->Get_Dazzle_Texture());
-		DX8Wrapper::Draw_Triangles(0,dazzle_poly_count,0,vertex_count);
+		Renderer::Set_Index_Buffer(ib_access,0);
+		Renderer::Set_Shader(default_dazzle_shader);
+		Renderer::Set_Texture(0,types[type]->Get_Dazzle_Texture());
+		Renderer::Draw_Triangles(0,dazzle_poly_count,0,vertex_count);
 	}
 
 	if (lensflare_poly_count) {
-		DX8Wrapper::Set_Index_Buffer(ib_access,dazzle_vertex_count+halo_vertex_count);
-		DX8Wrapper::Set_Shader(default_dazzle_shader);
-		DX8Wrapper::Set_Texture(0,lensflare->Get_Texture());
-		DX8Wrapper::Draw_Triangles(0,lensflare_poly_count,0,vertex_count);
+		Renderer::Set_Index_Buffer(ib_access,dazzle_vertex_count+halo_vertex_count);
+		Renderer::Set_Shader(default_dazzle_shader);
+		Renderer::Set_Texture(0,lensflare->Get_Texture());
+		Renderer::Draw_Triangles(0,lensflare_poly_count,0,vertex_count);
 	}
 
 	Renderer::Set_Transform(RenderTransform_Projection,old_projection_transform);
@@ -1361,7 +1322,7 @@ void DazzleLayerClass::Render(CameraClass* camera)
 
 	camera->Apply();
 
-	DX8Wrapper::Set_Material(nullptr);
+	Renderer::Set_Material(nullptr);
 
 	for (unsigned type=0;type<type_count;++type) {
 		if (!types[type]) continue;

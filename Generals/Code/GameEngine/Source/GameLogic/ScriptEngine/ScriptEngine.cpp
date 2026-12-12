@@ -73,7 +73,7 @@ static HMODULE st_DebugDLL;
 #define DEFINE_PARTICLE_SYSTEM_NAMES 1
 #include "GameClient/ParticleSys.h"
 #include "Common/MapObject.h"
-#include "../../GameEngineDevice/Include/W3DDevice/GameClient/W3DAssetManagerExposed.h"
+#include "WW3D2/assetmgr.h"
 
 static void _addUpdatedParticleSystem( AsciiString particleSystemName );
 static void _appendAllParticleSystems();
@@ -125,9 +125,10 @@ enum { K_SCRIPTS_DATA_VERSION_1 = 1 };
 enum { MAX_SPIN_COUNT = 20 };
 #define NONE_STRING "<none>"
 
-static const Int FRAMES_TO_SHOW_WIN_LOSE_MESSAGE = 120;
+// GeneralsX @feature Codex 22/11/2026 Keep WorldBuilder durations and the win/lose window in authored time.
+static Int framesToShowWinLoseMessage() { return logicFramesFromBaseFrames(120); }
 
-static const Int FRAMES_TO_FADE_IN_AT_START = 33;
+static Int framesToFadeInAtStart() { return logicFramesFromBaseFrames(33); }
 
 
 //------------------------------------------------------------------------------ Performance Timers
@@ -4559,6 +4560,7 @@ void ScriptEngine::reset()
 		TheScriptConditions->reset();
 	}
 	m_numCounters = 1;
+	m_countdownHalfTick = FALSE;
 	m_numAttackInfo = 1;
 	m_numFlags = 1;
 	m_endGameTimer = -1;
@@ -4715,7 +4717,10 @@ void ScriptEngine::reset()
 //-------------------------------------------------------------------------------------------------
 void ScriptEngine::newMap()
 {
+	// The previous world was reset before this map selected its simulation rate.
+	m_breezeInfo.m_breezePeriod = LOGICFRAMES_PER_SECOND * 5;
 	m_numCounters = 1;
+	m_countdownHalfTick = FALSE;
 	Int i;
 	for (i=0; i<MAX_COUNTERS; i++) {
 		m_counters[i].value = 0;
@@ -4774,7 +4779,7 @@ void ScriptEngine::newMap()
 	m_maxFade = 0.0f;
 	m_fadeFramesIncrease = 0;
 	m_fadeFramesHold = 0;
-	m_fadeFramesDecrease = FRAMES_TO_FADE_IN_AT_START;
+	m_fadeFramesDecrease = framesToFadeInAtStart();
 	m_curFadeValue = 0.0f;
 
 }
@@ -4839,6 +4844,13 @@ void ScriptEngine::update()
 		return; // we are just timing down
 	}
 
+	// GeneralsX @feature Codex 22/11/2026 WorldBuilder scripts run on the authored clock, including while world time is frozen.
+	if (getSimulationRate() == 60)
+	{
+		m_countdownHalfTick = !m_countdownHalfTick;
+		if (!m_countdownHalfTick)
+			return;
+	}
 	if (TheScriptActions) {
 		TheScriptActions->update();
 	}
@@ -4885,6 +4897,11 @@ void ScriptEngine::update()
 
 	// update all sequential stuff.
 	evaluateAndProgressAllSequentialScripts();
+	if (getSimulationRate() == 60)
+	{
+		// GeneralsX @feature Codex 22/11/2026 Consume bridge events after the scripts have observed both native ticks.
+		TheTerrainLogic->clearBridgeScriptEvents();
+	}
 
 	// Script debugger stuff
 	st_CurrentFrame++;
@@ -4993,7 +5010,7 @@ void ScriptEngine::startQuickEndGameTimer()
 //-------------------------------------------------------------------------------------------------
 void ScriptEngine::startEndGameTimer()
 {
-	m_endGameTimer = FRAMES_TO_SHOW_WIN_LOSE_MESSAGE;
+	m_endGameTimer = framesToShowWinLoseMessage();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -5001,7 +5018,7 @@ void ScriptEngine::startEndGameTimer()
 //-------------------------------------------------------------------------------------------------
 void ScriptEngine::startCloseWindowTimer()
 {
-	m_closeWindowTimer = FRAMES_TO_SHOW_WIN_LOSE_MESSAGE;
+	m_closeWindowTimer = framesToShowWinLoseMessage();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -5692,9 +5709,9 @@ void ScriptEngine::setFade( ScriptAction *pAction )
 	m_curFadeFrame = 0;
 	m_minFade = pAction->getParameter(0)->getReal();
 	m_maxFade = pAction->getParameter(1)->getReal();
-	m_fadeFramesIncrease = pAction->getParameter(2)->getInt();
-	m_fadeFramesHold = pAction->getParameter(3)->getInt();
-	m_fadeFramesDecrease = pAction->getParameter(4)->getInt();
+	m_fadeFramesIncrease = logicFramesFromBaseFrames(pAction->getParameter(2)->getInt());
+	m_fadeFramesHold = logicFramesFromBaseFrames(pAction->getParameter(3)->getInt());
+	m_fadeFramesDecrease = logicFramesFromBaseFrames(pAction->getParameter(4)->getInt());
 	m_curFadeValue = m_minFade;
 	if( m_fadeFramesIncrease == 0 )
 	{
@@ -6045,7 +6062,7 @@ void ScriptEngine::setTimer( ScriptAction *pAction, Bool millisecondTimer, Bool 
 			Real randomValue = pAction->getParameter(2)->getReal();
 			value = GameLogicRandomValue(value, randomValue);
 		}
-		m_counters[counterNdx].value = REAL_TO_INT_CEIL(ConvertDurationFromMsecsToFrames(value*1000));
+		m_counters[counterNdx].value = REAL_TO_INT_CEIL(logicRateFromBaseRate(ConvertDurationFromMsecsToFrames(value*1000)));
 	} else {
 		Int value = pAction->getParameter(1)->getInt();
 		if (random) {
@@ -6102,7 +6119,7 @@ void ScriptEngine::adjustTimer( ScriptAction *pAction, Bool millisecondTimer, Bo
 		Real value = pAction->getParameter(0)->getReal();
 		if (!add)
 			value = -value;
-		m_counters[counterNdx].value += REAL_TO_INT_CEIL(ConvertDurationFromMsecsToFrames(value*1000));
+		m_counters[counterNdx].value += REAL_TO_INT_CEIL(logicRateFromBaseRate(ConvertDurationFromMsecsToFrames(value*1000)));
 	} else {
 		Int value = pAction->getParameter(0)->getInt();
 		if (!add)
@@ -8165,6 +8182,7 @@ void ScriptEngine::setGlobalDifficulty( GameDifficulty difficulty )
 	* 4: current music track info
 	* 5: add ChooseVictimAlwaysUsesNormal
 	* 6: TheSuperHackers @tweak Serialize m_letterBoxActive
+	* 7: Preserve the fractional script timer tick in native 60 Hz saves.
 	*/
 // ------------------------------------------------------------------------------------------------
 void ScriptEngine::xfer( Xfer *xfer )
@@ -8173,9 +8191,9 @@ void ScriptEngine::xfer( Xfer *xfer )
 
 	// version
 #if RETAIL_COMPATIBLE_XFER_SAVE
-	const XferVersion currentVersion = 5;
+	const XferVersion currentVersion = getSimulationRate() == 60 ? 7 : 5;
 #else
-	const XferVersion currentVersion = 6;
+	const XferVersion currentVersion = getSimulationRate() == 60 ? 7 : 6;
 #endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
@@ -8647,6 +8665,11 @@ void ScriptEngine::xfer( Xfer *xfer )
 		}
 	}
 
+	if (version >= 7)
+		xfer->xferBool(&m_countdownHalfTick);
+	else
+		m_countdownHalfTick = FALSE;
+
 	if( xfer->getXferMode() == XFER_LOAD ) {
 		// We are doing a load.  If there is no fade active, do a black fade in to start.
 		if (m_fade == FADE_NONE) {
@@ -8656,7 +8679,7 @@ void ScriptEngine::xfer( Xfer *xfer )
 			m_maxFade = 0.0f;
 			m_fadeFramesIncrease = 0;
 			m_fadeFramesHold = 0;
-			m_fadeFramesDecrease = FRAMES_TO_FADE_IN_AT_START;
+			m_fadeFramesDecrease = framesToFadeInAtStart();
 			m_curFadeValue = 0.0f;
 		}
 	}
@@ -9495,15 +9518,12 @@ static void _updateAndSetCurrentSystem()
 			// to be a tiny memory overwrite, now it is a crash since destroy() now has a function call.
 
 			ParticleSystemTemplate *parentTemp = TheParticleSystemManager->findParentTemplate(pTemp->getName(), 0);
-			if (parentTemp) {
-				ParticleSystem *parentSystem = nullptr;
-				parentSystem = TheParticleSystemManager->createParticleSystem(parentTemp);
+			ParticleSystem *parentSystem = TheParticleSystemManager->createParticleSystem(parentTemp);
 
-				if (parentSystem) {
-					ParticleSystem::mergeRelatedParticleSystems(parentSystem, st_particleSystem, true);
-					parentSystem->stop();
-					parentSystem->destroy();
-				}
+			if (parentSystem) {
+				ParticleSystem::mergeRelatedParticleSystems(parentSystem, st_particleSystem, true);
+				parentSystem->stop();
+				parentSystem->destroy();
 			}
 
 			Coord3D pos;
@@ -9658,7 +9678,7 @@ static void _updateCurrentParticleCount()
 static void _reloadTextures()
 {
 	// Need no interaction with the particle editor now.
-	ReloadAllTextures();
+	WW3DAssetManager::Get_Instance()->Release_All_Textures();
 }
 
 #ifdef DO_VTUNE_STUFF

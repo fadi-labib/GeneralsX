@@ -31,6 +31,7 @@ if(MSVC)
 
     # /INCREMENTAL:NO prevents PDB size bloat in Debug configuration(s).
     add_link_options("/INCREMENTAL:NO")
+# GeneralsX @build Avoid incompatible DWARF post-processing in browser release builds.
 elseif(NOT EMSCRIPTEN)
     # We go a bit wild here and assume any other compiler we are going to use supports -g for debug info.
     # Add debug symbols to Release builds for crash dump analysis, profiling, and post-mortem debugging.
@@ -47,8 +48,10 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 if (NOT IS_VS6_BUILD)
     if (MSVC)
-        # Multithreaded build.
-        add_compile_options(/MP)
+        # GeneralsX @feature fbraz 26/11/2026 Avoid /MP when Ninja + compiler cache (sccache/ccache) handles parallelism
+        if (NOT (CMAKE_CXX_COMPILER_LAUNCHER AND CMAKE_GENERATOR MATCHES "Ninja"))
+            add_compile_options(/MP)
+        endif()
         # Enforce strict __cplusplus version
         add_compile_options(/Zc:__cplusplus)
         # Prevent FMA contraction to avoid cross-platform divergence

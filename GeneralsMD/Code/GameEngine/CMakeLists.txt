@@ -156,7 +156,7 @@ set(GAMEENGINE_SRC
     Include/GameClient/DrawableInfo.h
 #    Include/GameClient/DrawGroupInfo.h
 #    Include/GameClient/EstablishConnectionsMenu.h
-    Include/GameClient/Eva.h
+#    Include/GameClient/Eva.h
 #    Include/GameClient/ExtendedMessageBox.h
     Include/GameClient/FontDesc.h
 #    Include/GameClient/FXList.h
@@ -546,8 +546,6 @@ set(GAMEENGINE_SRC
 #    Include/GameNetwork/Transport.h
 #    Include/GameNetwork/udp.h
 #    Include/GameNetwork/User.h
-#    Include/GameNetwork/WOLBrowser/FEBDispatch.h
-#    Include/GameNetwork/WOLBrowser/WebBrowser.h
 #    Include/Precompiled/PreRTS.h
 #    Source/Common/Audio/AudioEventRTS.cpp
 #    Source/Common/Audio/AudioRequest.cpp
@@ -597,7 +595,6 @@ set(GAMEENGINE_SRC
 #    Source/Common/INI/INIVideo.cpp
 #    Source/Common/INI/INIWater.cpp
 #    Source/Common/INI/INIWeapon.cpp
-#    Source/Common/INI/INIWebpageURL.cpp
 #    Source/Common/Language.cpp
 #    Source/Common/MessageStream.cpp
 #    Source/Common/MiniLog.cpp
@@ -687,7 +684,7 @@ set(GAMEENGINE_SRC
 #    Source/GameClient/Drawable/Update/BeaconClientUpdate.cpp
 #    Source/GameClient/Drawable/Update/SwayClientUpdate.cpp
 #    Source/GameClient/DrawGroupInfo.cpp
-    Source/GameClient/Eva.cpp
+#    Source/GameClient/Eva.cpp
 #    Source/GameClient/FXList.cpp
     Source/GameClient/GameClient.cpp
 #    Source/GameClient/GameClientDispatch.cpp
@@ -834,6 +831,7 @@ set(GAMEENGINE_SRC
     Source/GameLogic/ControlBridge.cpp
     Source/GameLogic/AI/AIStates.cpp
     Source/GameLogic/AI/AITNGuard.cpp
+    Source/GameLogic/AI/AIInfluenceMap.cpp
     Source/GameLogic/AI/Squad.cpp
     Source/GameLogic/AI/TurretAI.cpp
 #    Source/GameLogic/Map/PolygonTrigger.cpp
@@ -1141,7 +1139,6 @@ set(GAMEENGINE_SRC
 #    Source/GameNetwork/Transport.cpp
 #    Source/GameNetwork/udp.cpp
 #    Source/GameNetwork/User.cpp
-#    Source/GameNetwork/WOLBrowser/WebBrowser.cpp
 #    Source/Precompiled/PreRTS.cpp
 )
 
@@ -1163,6 +1160,15 @@ if(SAGE_USE_NGMP)
 else()
     # GeneralsX @build dx8wasm - the online menus still reference NGMP; see NGMP_Disabled.cpp.
     list(APPEND GAMEENGINE_SRC Source/GameNetwork/GeneralsOnline/NGMP_Disabled.cpp)
+endif()
+
+if(NOT SAGE_USE_GAMESPY AND NOT SAGE_USE_NGMP)
+    list(FILTER GAMEENGINE_SRC EXCLUDE REGEX "/Menus/WOL")
+    list(FILTER GAMEENGINE_SRC EXCLUDE REGEX "Source/GameNetwork/GameSpy")
+    list(FILTER GAMEENGINE_SRC EXCLUDE REGEX "/Menus/NetworkDirectConnect.cpp$")
+    list(FILTER GAMEENGINE_SRC EXCLUDE REGEX "/Menus/PopupHostGame.cpp$")
+    list(FILTER GAMEENGINE_SRC EXCLUDE REGEX "/Menus/PopupJoinGame.cpp$")
+    list(FILTER GAMEENGINE_SRC EXCLUDE REGEX "/Menus/PopupLadderSelect.cpp$")
 endif()
 
 add_library(z_gameengine STATIC)

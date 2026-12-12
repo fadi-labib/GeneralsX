@@ -99,7 +99,7 @@ int ReplaySimulation::simulateReplaysInThisProcess(const std::vector<AsciiString
 		DWORD startTimeMillis = GetTickCount();
 		if (TheRecorder->simulateReplay(filename))
 		{
-			UnsignedInt totalTimeSec = TheRecorder->getPlaybackFrameCount() / LOGICFRAMES_PER_SECOND;
+			UnsignedInt totalTimeSec = TheRecorder->getPlaybackFrameCount() / TheRecorder->getPlaybackSimulationRate();
 			while (TheRecorder->isPlaybackInProgress())
 			{
 				TheGameClient->updateHeadless();
@@ -119,6 +119,27 @@ int ReplaySimulation::simulateReplaysInThisProcess(const std::vector<AsciiString
 				{
 					numErrors++;
 					break;
+				}
+			}
+			// GeneralsX @bugfix fbraz3 28/11/2026 Fail headless replay simulation if no CRC was ever compared (#455).
+			if (!TheRecorder->sawCRCMismatch())
+			{
+				const UnsignedInt crcCompareCount = TheRecorder->getCRCCompareCount();
+				// GeneralsX @bugfix Captain97r 01/12/2026 Validate against the interval stored in this replay.
+				const UnsignedInt minFramesForCRC = static_cast<UnsignedInt>(TheRecorder->getGameInfo()->getCRCInterval());
+				if (TheRecorder->getPlaybackFrameCount() >= minFramesForCRC && crcCompareCount == 0)
+				{
+					fprintf(stderr, "[GeneralsX] REPLAY_CRC_NOT_VERIFIED frameCount=%u crcInterval=%u comparisons=0\n",
+						TheRecorder->getPlaybackFrameCount(), minFramesForCRC);
+					fflush(stderr);
+					printf("Error: Replay finished without comparing any CRC\n");
+					fflush(stdout);
+					numErrors++;
+				}
+				else if (crcCompareCount > 0)
+				{
+					fprintf(stderr, "[GeneralsX] REPLAY_CRC_VERIFIED comparisons=%u\n", crcCompareCount);
+					fflush(stderr);
 				}
 			}
 			UnsignedInt gameTimeSec = TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND;
@@ -277,12 +298,13 @@ std::vector<AsciiString> ReplaySimulation::resolveFilenameWildcards(const std::v
 
 			FilenameList files;
 			TheLocalFileSystem->getFileListInDirectory(dir2.str(), dir1.str(), wildcard, files, FALSE);
-			for (FilenameList::iterator it = files.begin(); it != files.end(); ++it)
+			// GeneralsX @feature Captain97r 05/12/2026 Resolve bare replay patterns in both recording directories.
+			if (dir2.isEmpty() && !dir1.isEmpty())
 			{
-				AsciiString file;
-				file.set(it->str() + dir1.getLength());
-				filenamesResolved.push_back(file);
+				const AsciiString other = TheRecorder->getReplayDir(DefaultSimulationRate == BaseFps ? 60 : BaseFps);
+				TheLocalFileSystem->getFileListInDirectory(dir2.str(), other.str(), wildcard, files, FALSE);
 			}
+			filenamesResolved.insert(filenamesResolved.end(), files.begin(), files.end());
 		}
 		else
 			filenamesResolved.push_back(*filename);

@@ -1039,10 +1039,10 @@ W3DModelDrawModuleData::W3DModelDrawModuleData() :
 	const Real SETTLE_RATE = 0.065f;
 
 	m_projectileBoneFeedbackEnabledSlots = 0;
-	m_initialRecoil = INITIAL_RECOIL_RATE;
+	m_initialRecoil.setFixedValue(INITIAL_RECOIL_RATE);
 	m_maxRecoil = MAX_SHIFT;
 	m_recoilDamping = RECOIL_DAMPING;
-	m_recoilSettle = SETTLE_RATE;
+	m_recoilSettle.setFixedValue(SETTLE_RATE);
 
 
   m_receivesDynamicLights = TRUE;
@@ -1697,19 +1697,6 @@ void W3DModelDrawModuleData::parseConditionState(INI* ini, void *instance, void 
 	{
 		self->m_conditionStates.push_back(info);
 	}
-}
-
-//-------------------------------------------------------------------------------------------------
-static Int countOnBits(UnsignedInt val)
-{
-	Int count = 0;
-	for (Int i = 0; i < 32; ++i)
-	{
-		if (val & 1)
-			++count;
-		val >>= 1;
-	}
-	return count;
 }
 
 //-------------------------------------------------------------------------------------------------

@@ -28,7 +28,8 @@
 
 #pragma once
 
-#ifndef _WIN32
+// GeneralsX @feature fbraz 26/11/2026 Enable SDL3 windowing and input on Windows builds
+#if defined(SAGE_USE_SDL3) || !defined(_WIN32)
 
 #include "Common/GameEngine.h"
 #include "Common/LocalFileSystem.h"
@@ -46,7 +47,6 @@ class StdBIGFileSystem;
 class W3DModuleFactory;
 class W3DGameLogic;
 class W3DGameClient;
-class W3DWebBrowser;
 class W3DFunctionLexicon;
 class W3DRadar;
 class W3DThingFactory;
@@ -95,7 +95,6 @@ public:
 	virtual FunctionLexicon *createFunctionLexicon(void);
 	// GeneralsX @bugfix Copilot 15/04/2026 Match upstream GameEngine pure-virtual signatures after sync.
 	virtual Radar *createRadar(Bool dummy);
-	virtual WebBrowser *createWebBrowser(void);
 	virtual ParticleSystemManager* createParticleSystemManager(Bool dummy);
 	virtual AudioManager *createAudioManager(Bool dummy);
 
@@ -120,6 +119,13 @@ protected:
 	void handleMouseButtonEvent(const SDL_MouseButtonEvent& event);
 	void handleMouseWheelEvent(const SDL_MouseWheelEvent& event);  //TheSuperHackers @build 10/02/2026 Bender
 	void handleWindowEvent(const SDL_WindowEvent& event);
+#if defined(__EMSCRIPTEN__)
+public:
+	// Called by GeneralsXPump so a hidden tab's worker can keep driving frames (window timers
+	// are throttled there); reentry is guarded inside.
+	static void browserFrame(void* engine);
+protected:
+#endif
 };
 
 #endif // !_WIN32

@@ -1196,7 +1196,7 @@ InGameUI::InGameUI()
 
 	m_superweaponPosition.x = 0.7f;
 	m_superweaponPosition.y = 0.7f;
-	m_superweaponFlashDuration = 1.0f;
+	m_superweaponFlashDuration.setFixedValue(1.0f);
 	m_superweaponNormalFont = "Arial";
 	m_superweaponNormalPointSize = 10;
 	m_superweaponNormalBold = FALSE;
@@ -1211,7 +1211,7 @@ InGameUI::InGameUI()
 
 	m_namedTimerPosition.x = 0.05f;
 	m_namedTimerPosition.y = 0.7f;
-	m_namedTimerFlashDuration = 1.0f;
+	m_namedTimerFlashDuration.setFixedValue(1.0f);
 	m_namedTimerNormalFont = "Arial";
 	m_namedTimerNormalPointSize = 10;
 	m_namedTimerNormalBold = FALSE;
@@ -1227,9 +1227,9 @@ InGameUI::InGameUI()
 	m_namedTimerUsedFlashColor = TRUE; // so next one is false
 	m_showNamedTimers = TRUE;
 
-	m_floatingTextTimeOut = DEFAULT_FLOATING_TEXT_TIMEOUT;
-	m_floatingTextMoveUpSpeed = 1.0f;
-	m_floatingTextMoveVanishRate = 0.1f;
+	m_floatingTextTimeOut = getDefaultFloatingTextTimeout();
+	m_floatingTextMoveUpSpeed.setFixedValue(1.0f);
+	m_floatingTextMoveVanishRate.setFixedValue(0.1f);
 
 	m_drawableCaptionFont = "Arial";
 	m_drawableCaptionPointSize = 10;
@@ -3776,7 +3776,8 @@ void InGameUI::postDraw()
 		Color dropColor;
 		UnsignedByte r, g, b, a;
 
-		x = m_messagePosition.x;
+		// GeneralsX @feature ClaudeCode 22/11/2026 Game messages start at the left edge of the UI layout rect instead of the far screen corner.
+		x = m_messagePosition.x + TheDisplay->getUILayoutOriginX();
 		y = m_messagePosition.y;
 		for( i = MAX_UI_MESSAGES - 1; i >= 0; i-- )
 		{
@@ -3836,10 +3837,12 @@ void InGameUI::postDraw()
 	if (TheGameLogic->getFrame() > 0 )
 	{
 //	Int superweaponCount = 0;
-		Int startX = (Int)(m_superweaponPosition.x * TheDisplay->getWidth());
+		// GeneralsX @feature ClaudeCode 22/11/2026 Superweapon timers are placed within the UI layout rect.
+		Int startX = TheDisplay->getUILayoutOriginX() + (Int)(m_superweaponPosition.x * TheDisplay->getUILayoutWidth());
 		Int startY = (Int)(m_superweaponPosition.y * TheDisplay->getHeight());
 
-		Int bottomMargin = (Int)( (Real)TheTacticalView->getHeight() * 0.82f );
+		// GeneralsX @feature ClaudeCode 22/11/2026 Stay above the control bar even when the view is drawn at full height behind it.
+		Int bottomMargin = (Int)( (Real)TheTacticalView->getFramingHeight() * 0.82f );
 
 
 
@@ -4046,7 +4049,8 @@ void InGameUI::postDraw()
 	{
 //		Int namedTimerCount = 0;
 		Bool reverseXDir = (m_namedTimerPosition.x >= 0.5f);
-		Int startX = (Int)(m_namedTimerPosition.x * TheDisplay->getWidth());
+		// GeneralsX @feature ClaudeCode 22/11/2026 Named timers are placed within the UI layout rect.
+		Int startX = TheDisplay->getUILayoutOriginX() + (Int)(m_namedTimerPosition.x * TheDisplay->getUILayoutWidth());
 		Int startY = (Int)(m_namedTimerPosition.y * TheDisplay->getHeight());
 		Color bgColor = GameMakeColor( 0, 0, 0, 255 );
 		for (NamedTimerMapIt mapIt = m_namedTimers.begin(); mapIt != m_namedTimers.end(); ++mapIt)
@@ -4059,10 +4063,8 @@ void InGameUI::postDraw()
 				// found one - draw it
 				UnicodeString line;
 				Int framesLeft = TheScriptEngine->getCounter(timerName)->value;
-				UnsignedInt readyFrame = TheGameLogic->getFrame();
-				if (framesLeft > 0)
-					readyFrame += framesLeft;
-				Int readySecs = (Int)(SECONDS_PER_LOGICFRAME_REAL * (readyFrame - TheGameLogic->getFrame()));
+				// GeneralsX @feature Codex 22/11/2026 WorldBuilder counters retain their authored frame units.
+				const Int readySecs = framesLeft > 0 ? (Int)((1.0f / BaseFps) * framesLeft) : 0;
 				if ( (info->isCountdown && readySecs != info->timestamp) || (!info->isCountdown && framesLeft != info->timestamp) )
 				{
 					if (!readySecs && info->isCountdown)
@@ -4472,7 +4474,8 @@ void InGameUI::militarySubtitle( const AsciiString& label, Int duration )
 
 	// calculate where this screen position should be since the position being passed in is based off 8x6
 	Coord2D multiplier;
-	multiplier.x = (Real)TheDisplay->getWidth() / (Real)DEFAULT_DISPLAY_WIDTH;
+	// GeneralsX @feature ClaudeCode 22/11/2026 Military subtitles are placed within the UI layout rect.
+	multiplier.x = (Real)TheDisplay->getUILayoutWidth() / (Real)DEFAULT_DISPLAY_WIDTH;
 	multiplier.y = (Real)TheDisplay->getHeight() / (Real)DEFAULT_DISPLAY_HEIGHT;
 
 	// lets bring out the data structure!
@@ -4482,7 +4485,7 @@ void InGameUI::militarySubtitle( const AsciiString& label, Int duration )
 	m_militarySubtitle->blockDrawn = TRUE;
 	m_militarySubtitle->blockBeginFrame = currLogicFrame;
 	m_militarySubtitle->lifetime = messageTimeout;
-	m_militarySubtitle->blockPos.x =  m_militarySubtitle->position.x = m_militaryCaptionPosition.x * multiplier.x;
+	m_militarySubtitle->blockPos.x =  m_militarySubtitle->position.x = m_militaryCaptionPosition.x * multiplier.x + TheDisplay->getUILayoutOriginX();
 	m_militarySubtitle->blockPos.y =  m_militarySubtitle->position.y = m_militaryCaptionPosition.y * multiplier.y;
 	m_militarySubtitle->incrementOnFrame = currLogicFrame + (Int)(((Real)LOGICFRAMES_PER_SECOND * TheGlobalLanguageData->m_militaryCaptionDelayMS)/1000.0f);
 	m_militarySubtitle->index = 0;
@@ -5371,7 +5374,7 @@ void InGameUI::addFloatingText(const UnicodeString& text,const Coord3D *pos, Col
 
 
 		if(m_floatingTextTimeOut <= 0)
-			newFTD->m_frameTimeOut = TheGameLogic->getFrame() +  DEFAULT_FLOATING_TEXT_TIMEOUT;
+			newFTD->m_frameTimeOut = TheGameLogic->getFrame() +  getDefaultFloatingTextTimeout();
 		else
 			newFTD->m_frameTimeOut = TheGameLogic->getFrame() +  m_floatingTextTimeOut;
 
@@ -5418,7 +5421,7 @@ try_again:
 	newFTD->m_dString->setFont(TheWindowManager->winFindFont( "Arial", POINTSIZE, FALSE ));
 
 	if(m_floatingTextTimeOut <= 0)
-		newFTD->m_frameTimeOut = TheGameLogic->getFrame() +  DEFAULT_FLOATING_TEXT_TIMEOUT;
+		newFTD->m_frameTimeOut = TheGameLogic->getFrame() +  getDefaultFloatingTextTimeout();
 	else
 		newFTD->m_frameTimeOut = TheGameLogic->getFrame() +  m_floatingTextTimeOut;
 
@@ -5567,7 +5570,8 @@ void InGameUI::popupMessage( const AsciiString& identifier, Int x, Int y, Int wi
 	if( y < 0 )
 		y = 0;
 
-	m_popupMessageData->x = TheDisplay->getWidth() * (INT_TO_REAL(x) / 100);
+	// GeneralsX @feature ClaudeCode 22/11/2026 Popup messages are placed within the UI layout rect.
+	m_popupMessageData->x = TheDisplay->getUILayoutOriginX() + TheDisplay->getUILayoutWidth() * (INT_TO_REAL(x) / 100);
 	m_popupMessageData->y = TheDisplay->getHeight() * (INT_TO_REAL(y) / 100);
 	// cap the lower limit of the width
 	if(width < 50)
@@ -5710,7 +5714,7 @@ void InGameUI::clearWorldAnimations()
 
 }
 
-static const UnsignedInt FRAMES_BEFORE_EXPIRE_TO_FADE = static_cast<float>(LOGICFRAMES_PER_SECOND) * 1;
+static inline UnsignedInt getFramesBeforeExpireToFade() { return static_cast<float>(LOGICFRAMES_PER_SECOND) * 1; }
 // ------------------------------------------------------------------------------------------------
 /** Update all world animations and draw the visible ones */
 // ------------------------------------------------------------------------------------------------
@@ -5770,11 +5774,11 @@ void InGameUI::updateAndDrawWorldAnimations()
 
 			// see if we should be setting the translucency value
 			UnsignedInt framesTillExpire = wad->m_expireFrame - TheGameLogic->getFrame();
-			if( framesTillExpire < FRAMES_BEFORE_EXPIRE_TO_FADE )
+			if( framesTillExpire < getFramesBeforeExpireToFade() )
 			{
 
 				// compute alpha level so that we're totally gone by the expire frame
-				Real alpha = INT_TO_REAL( framesTillExpire ) / INT_TO_REAL( FRAMES_BEFORE_EXPIRE_TO_FADE );
+				Real alpha = INT_TO_REAL( framesTillExpire ) / INT_TO_REAL( getFramesBeforeExpireToFade() );
 				wad->m_anim->setAlpha( alpha );
 
 			}

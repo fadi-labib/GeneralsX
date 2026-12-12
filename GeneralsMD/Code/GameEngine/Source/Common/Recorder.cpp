@@ -29,6 +29,7 @@
 #endif
 
 #include "Common/Recorder.h"
+#include "Common/SimulationFileProfile.h"
 #include "Common/file.h"
 #include "Common/FileSystem.h"
 #include "Common/PlayerList.h"
@@ -46,7 +47,9 @@
 
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/GameMessageParser.h"
+#if defined(SAGE_USE_GAMESPY)
 #include "GameNetwork/GameSpy/PeerDefs.h"
+#endif
 #include "GameNetwork/networkutil.h"
 #include "GameLogic/GameLogic.h"
 #include "Common/RandomValue.h"
@@ -69,10 +72,10 @@ extern NGMPGame* TheNGMPGame;
 #endif
 
 
-constexpr const char s_genrep[] = "GENREP";
 constexpr const UnsignedInt replayBufferBytes = 8192;
 
-Int REPLAY_CRC_INTERVAL = 100;
+// GeneralsX @feature Captain97r 26/11/2026 Use the build-specific replay signature, storage directory, and CRC interval for its simulation clock.
+Int REPLAY_CRC_INTERVAL = GameInfo::defaultCRCInterval;
 
 const char *replayExtention = ".rep";
 const char *lastReplayFileName = "00000000";	// a name the user is unlikely to ever type, but won't cause panic & confusion
@@ -126,12 +129,14 @@ static FILE* openStatsLogFile()
 
 RecorderClass::CRCInfo::CRCInfo() :
 	m_sawCRCMismatch(FALSE),
+	m_crcCompareCount(0),
 	m_localPlayer(0)
 {}
 
 RecorderClass::CRCInfo::CRCInfo(UnsignedInt localPlayer)
 {
 	m_sawCRCMismatch = FALSE;
+	m_crcCompareCount = 0;
 	m_localPlayer = localPlayer;
 }
 
@@ -560,7 +565,7 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 		return;
 	}
 	// TheSuperHackers @info the null terminator needs to be ignored to maintain retail replay file layout
-	m_file->writeFormat("%s", s_genrep);
+	m_file->writeFormat("%s", SimulationFileProfile::replaySignature);
 
 	//
 	// save space for stats to be filled in.
@@ -628,11 +633,13 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 				}
 			}
 		}
+#if defined(SAGE_USE_GAMESPY)
 		else
 		{
 			theSlotList = GameInfoToAsciiString(TheGameSpyGame);
 			localIndex = TheGameSpyGame->getLocalSlotNum();
 		}
+#endif
 	}
 	else
 	{
@@ -903,11 +910,12 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header, const AsciiString& fi
 		return FALSE;
 	}
 
-	// Read the GENREP header.
-	char genrep[sizeof(s_genrep) - 1] = {0};
-	m_file->read( &genrep, sizeof(s_genrep) - 1 );
-	if ( strncmp(genrep, s_genrep, sizeof(s_genrep) - 1 ) != 0 ) {
-		DEBUG_LOG(("RecorderClass::readReplayHeader - replay file did not have GENREP at the start."));
+	// GeneralsX @feature Captain97r 05/12/2026 Identify the replay clock while reading metadata without switching the active world.
+	char signature[SimulationFileProfile::signatureLength];
+	const Int length = m_file->read(signature, sizeof(signature));
+	header.simulationRate = SimulationFileProfile::replayRate(signature, length);
+	if (header.simulationRate == 0) {
+		DEBUG_LOG(("RecorderClass::readReplayHeader - unsupported replay signature."));
 		m_file->close();
 		m_file = nullptr;
 		return FALSE;
@@ -956,7 +964,7 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header, const AsciiString& fi
 	m_gameInfo.reset();
 	m_gameInfo.enterGame();
 	DEBUG_LOG(("RecorderClass::readReplayHeader - GameInfo = %s", header.gameOptions.str()));
-	if (!ParseAsciiStringToGameInfo(&m_gameInfo, header.gameOptions))
+	if (!ParseAsciiStringToGameInfo(&m_gameInfo, header.gameOptions, header.simulationRate))
 	{
 		DEBUG_LOG(("RecorderClass::readReplayHeader - replay file did not have a valid GameInfo string."));
 		m_file->close();
@@ -1033,6 +1041,11 @@ Bool RecorderClass::sawCRCMismatch() const
 	return m_crcInfo.sawCRCMismatch();
 }
 
+UnsignedInt RecorderClass::getCRCCompareCount() const
+{
+	return m_crcInfo.getCRCCompareCount();
+}
+
 void RecorderClass::handleCRCMessage(UnsignedInt newCRC, Int playerIndex, Bool fromPlayback)
 {
 	if (fromPlayback)
@@ -1054,6 +1067,20 @@ void RecorderClass::handleCRCMessage(UnsignedInt newCRC, Int playerIndex, Bool f
 		const UnsignedInt mismatchFrame = (TheGameLogic->getFrame() > m_crcInfo.GetQueueSize())
 			? (TheGameLogic->getFrame() - m_crcInfo.GetQueueSize() - 1)
 			: 0;
+
+		// GeneralsX @bugfix fbraz3 28/11/2026 Record that a post-frame-0 CRC comparison actually executed (#455).
+		if (mismatchFrame > 0)
+		{
+			m_crcInfo.incrementCRCCompareCount();
+		}
+
+		// GeneralsX @tweak Meeseeks 19/11/2026 Emit the first standard CRC checkpoint in headless mode regardless of match/mismatch.
+		if (TheGlobalData && TheGlobalData->m_headless && mismatchFrame == logicFramesFromBaseFrames(100))
+		{
+			fprintf(stderr, "[GeneralsX] REPLAY_CRC_CHECKPOINT frame=%u inGame=0x%08X replay=0x%08X\n",
+				mismatchFrame, playbackCRC, newCRC);
+			fflush(stderr);
+		}
 
 #ifdef __EMSCRIPTEN__
 		// GeneralsX @build dx8wasm - every reach of this line is the comparator running: a recorded
@@ -1200,7 +1227,7 @@ void RecorderClass::loadQueuedReplay()
 
 	// A replay whose map is missing starts a game that cannot load, so reject it here instead
 	ReplayGameInfo gameInfo;
-	if (!ParseAsciiStringToGameInfo(&gameInfo, header.gameOptions))
+	if (!ParseAsciiStringToGameInfo(&gameInfo, header.gameOptions, header.simulationRate))
 	{
 		DEBUG_LOG(("Replay '%s' contains invalid game options", filename.str()));
 		showQueuedReplayLoadFailure();
@@ -1298,15 +1325,13 @@ Bool RecorderClass::playbackFile(AsciiString filename)
 	}
 #endif
 
-	REPLAY_CRC_INTERVAL = m_gameInfo.getCRCInterval();
-
 	Int difficulty = 0;
 	m_file->read(&difficulty, sizeof(difficulty));
 
 	m_file->read(&m_originalGameMode, sizeof(m_originalGameMode));
 
 	m_crcInfo = CRCInfo(header.localPlayerIndex);
-	DEBUG_LOG(("Player index is %d, replay CRC interval is %d", m_crcInfo.getLocalPlayer(), REPLAY_CRC_INTERVAL));
+	DEBUG_LOG(("Player index is %d, replay CRC interval is %d", m_crcInfo.getLocalPlayer(), m_gameInfo.getCRCInterval()));
 
 	Int rankPoints = 0;
 	m_file->read(&rankPoints, sizeof(rankPoints));
@@ -1321,6 +1346,7 @@ Bool RecorderClass::playbackFile(AsciiString filename)
 	// Otherwise a crc message remains and messes up the crc calculation on the restarted replay.
 	TheCommandList->reset();
 
+	m_playbackSimulationRate = header.simulationRate;
 	m_nextFrame = 0;
 	readNextFrame();
 	// readNextFrame() closes m_file via stopPlayback() if the first frame cannot be read.
@@ -1449,7 +1475,7 @@ void RecorderClass::readNextFrame()
 	{
 		// TheSuperHackers @bugfix Check whether the next frame value is within a reasonable range
 		// to avoid prolonging playback due to potentially corrupted data.
-		const bool isInValidRange = m_nextFrame >= curFrame && m_nextFrame < curFrame + 3600 * LOGICFRAMES_PER_SECOND;
+		const bool isInValidRange = m_nextFrame >= curFrame && m_nextFrame - curFrame < 3600u * m_playbackSimulationRate;
 		if (!isInValidRange)
 		{
 			if (m_doingAnalysis)
@@ -1753,14 +1779,15 @@ RecorderClass::CullBadCommandsResult RecorderClass::cullBadCommands() {
 /**
  * returns the directory that holds the replay files.
  */
-AsciiString RecorderClass::getReplayDir()
+AsciiString RecorderClass::getReplayDir(Int rate)
 {
 	AsciiString tmp = TheGlobalData->getPath_UserData();
 	// GeneralsX @bugfix copilot 12/03/2026 Use POSIX separator on non-Windows so replay files are stored in the actual Replays directory.
+	tmp.concat(rate == 60 ? "Replays60Hz" : "Replays");
 #ifdef _WIN32
-	tmp.concat("Replays\\");
+	tmp.concat('\\');
 #else
-	tmp.concat("Replays/");
+	tmp.concat('/');
 #endif
 	return tmp;
 }
@@ -1781,9 +1808,15 @@ AsciiString RecorderClass::getReplayPathForRead(const AsciiString& filenameOrPat
 		return filenameOrPath;
 	}
 
-	AsciiString tmp = getReplayDir();
-	tmp.concat(filenameOrPath);
-	return tmp;
+	// GeneralsX @feature Captain97r 05/12/2026 Prefer this build's recording when both directories have the same filename.
+	AsciiString path = getReplayDir();
+	path.concat(filenameOrPath);
+	if (TheFileSystem->doesFileExist(path.str()))
+		return path;
+
+	AsciiString other = getReplayDir(DefaultSimulationRate == BaseFps ? 60 : BaseFps);
+	other.concat(filenameOrPath);
+	return TheFileSystem->doesFileExist(other.str()) ? other : path;
 }
 
 /**
@@ -1793,10 +1826,14 @@ AsciiString RecorderClass::getReplayArchiveDir()
 {
 	AsciiString tmp = TheGlobalData->getPath_UserData();
 	// GeneralsX @bugfix copilot 12/03/2026 Use POSIX separator on non-Windows so archived replays are stored in the actual directory.
+	tmp.concat("ArchivedReplays");
+#ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
+	tmp.concat("60Hz");
+#endif
 #ifdef _WIN32
-	tmp.concat("ArchivedReplays\\");
+	tmp.concat('\\');
 #else
-	tmp.concat("ArchivedReplays/");
+	tmp.concat('/');
 #endif
 	return tmp;
 }
@@ -1819,8 +1856,10 @@ AsciiString RecorderClass::getLastReplayFileName()
 		GameInfo *game = nullptr;
 		if (TheLAN)
 			game = TheLAN->GetMyGame();
+#if defined(SAGE_USE_GAMESPY)
 		else if (TheGameSpyInfo)
 			game = TheGameSpyGame;
+#endif
 		if (game)
 		{
 			AsciiString players;

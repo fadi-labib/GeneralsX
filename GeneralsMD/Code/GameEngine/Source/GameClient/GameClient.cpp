@@ -169,6 +169,7 @@ GameClient::GameClient()
 	TheDrawGroupInfo = new DrawGroupInfo;
 
 	m_intro = nullptr;
+	m_drawingEnabled = TRUE;
 }
 
 //std::vector<std::string>	preloadTextureNamesGlobalHack;
@@ -291,8 +292,6 @@ GameClient::~GameClient()
 //-------------------------------------------------------------------------------------------------
 void GameClient::init()
 {
-
-	setFrameRate(MSEC_PER_LOGICFRAME_REAL);		// from GameCommon.h... tell W3D what our expected framerate is
 
 	INI ini;
 	// Load the DrawGroupInfo here, before the Display Manager is loaded.
@@ -670,7 +669,10 @@ void GameClient::update()
 		// frames are cheaper, and leaving them out of the numerator while frame.client kept them
 		// in the denominator is precisely what made the residual go negative.
 		{ GX_PHASE(g_cDispUpd);  TheDisplay->UPDATE(); }
-		{ GX_PHASE(g_cDispDraw); TheDisplay->DRAW(); }
+		if (m_drawingEnabled)
+		{
+			GX_PHASE(g_cDispDraw); TheDisplay->DRAW();
+		}
 		return;   // GX_FRAME_END still counts this frame — it runs from a destructor
 	}
 
@@ -821,7 +823,10 @@ void GameClient::update()
 	// redraw all views, update the GUI
 	//if(TheGameLogic->getFrame() >= 2)
 
-		TheDisplay->DRAW();
+		if (m_drawingEnabled)
+		{
+			TheDisplay->DRAW();
+		}
 	}
 
 	{

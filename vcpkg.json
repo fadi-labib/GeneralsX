@@ -4,29 +4,34 @@
   "dependencies": [
     "zlib",
     "glm",
-    "gli",
     {
       "name": "freetype",
       "platform": "!windows"
     },
     {
       "name": "fontconfig",
-      "platform": "!windows"
+      "platform": "!(windows | emscripten)"
     },
     {
       "name": "curl",
+      "platform": "!emscripten",
       "features": ["ssl", "websockets"]
     },
     {
       "name": "gamenetworkingsockets",
-      "platform": "!osx"
+      "platform": "!(osx | emscripten)"
     },
+    { "name": "icu", "platform": "!windows" },
     "stb"
   ],
   "features": {
     "ffmpeg": {
       "description": "Use FFmpeg instead of Bink for video rendering",
       "dependencies": [ "ffmpeg" ]
+    },
+    "tests": {
+      "description": "Link ICU into the unit tests to compare it with IcuLoader",
+      "dependencies": [ "icu" ]
     }
   }
 }

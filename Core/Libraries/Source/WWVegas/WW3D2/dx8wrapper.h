@@ -35,8 +35,6 @@
  * 06/26/02 KM Matrix name change to avoid MAX conflicts                                       *
  * 06/27/02 KM Render to shadow buffer texture support														*
  * 08/05/02 KM Texture class redesign
- *---------------------------------------------------------------------------------------------*
- * Functions:                                                                                  *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #pragma once
@@ -568,6 +566,13 @@ public:
 
 	static IDirect3DDevice8* _Get_D3D_Device8() { return D3DDevice; }
 	static IDirect3D8* _Get_D3D8() { return D3DInterface; }
+	// GeneralsX @feature Copilot 25/11/2026 Static d3d8to9 backend override for Win64
+	typedef IDirect3D8 *(WINAPI *Direct3DCreate8Fn)(UINT sdkVersion);
+	static void Set_Direct3DCreate8_Override(Direct3DCreate8Fn fn, const char *reason) { Create8Override = fn; Create8OverrideReason = reason; }
+	static bool Is_Compat_D3D9() { return Create8Override != nullptr; }
+	static const char *Compat_D3D9_Reason() { return Create8OverrideReason != nullptr ? Create8OverrideReason : ""; }
+	static Direct3DCreate8Fn Create8Override;
+	static const char *Create8OverrideReason;
 	/// Returns the display format - added by TR for video playback - not part of W3D
 	static WW3DFormat	getBackBufferFormat();
 	static bool Reset_Device(bool reload_assets=true);
@@ -1196,14 +1201,14 @@ WWINLINE void DX8Wrapper::Clamp_Color(Vector4& color)
 
 WWINLINE unsigned int DX8Wrapper::Convert_Color(const Vector4& color)
 {
-	return Convert_Color(reinterpret_cast<const Vector3&>(color),color[3]);
+	return Convert_Color(Vector3(color.X,color.Y,color.Z),color.W);
 }
 
 WWINLINE unsigned int DX8Wrapper::Convert_Color_Clamp(const Vector4& color)
 {
 	Vector4 clamped_color=color;
 	DX8Wrapper::Clamp_Color(clamped_color);
-	return Convert_Color(reinterpret_cast<const Vector3&>(clamped_color),clamped_color[3]);
+	return Convert_Color(clamped_color);
 }
 
 #endif

@@ -1500,7 +1500,7 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 		{
 			if ( exists )
 				*exists = TRUE;
-			static UnicodeString s_spTitle(L"CAMERA & VISION OPTIONS (SAGEPATCH)");
+			static UnicodeString s_spTitle(L"CAMERA & VISION OPTIONS");
 			return s_spTitle;
 		}
 
@@ -1552,13 +1552,130 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 			return s_postProc;
 		}
 
+		// GeneralsX @feature fbraz3 20/11/2026 Label for Command+Left-Click-Drag map panning option
+		if ( stricmp(label, "GUI:CommandDragScroll") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_cmdDragScroll(L"Command + Left-Click Drag to Pan Map (macOS)");
+			return s_cmdDragScroll;
+		}
+
+		// GeneralsX @feature ClaudeCode 22/11/2026 Labels for the ultrawide options in the GeneralsX menu
+		if ( stricmp(label, "GUI:UltrawideHorPlus") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_ultrawideHorPlus(L"Ultrawide Hor+ Camera");
+			return s_ultrawideHorPlus;
+		}
+
+		if ( stricmp(label, "GUI:UltrawideMaxFOV") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_ultrawideMaxFOV(L"HOR+ MAX HORIZONTAL FOV");
+			return s_ultrawideMaxFOV;
+		}
+
+		if ( stricmp(label, "GUI:UltrawideUI") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_ultrawideUI(L"Centered 16:9 Menus and HUD on Ultrawide (Requires Restart)");
+			return s_ultrawideUI;
+		}
+
+		// GeneralsX @feature Mr. Meeseeks 12/06/2026 Tabbed GeneralsX menu & Audio Driver selector labels
+		if ( stricmp(label, "GUI:GeneralsXTabCamera") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_tabCamera(L"CAMERA");
+			return s_tabCamera;
+		}
+
+		if ( stricmp(label, "GUI:GeneralsXTabGraphics") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_tabGraphics(L"GRAPHICS");
+			return s_tabGraphics;
+		}
+
+		if ( stricmp(label, "GUI:GeneralsXTabAudio") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_tabAudio(L"AUDIO");
+			return s_tabAudio;
+		}
+
+		if ( stricmp(label, "GUI:GeneralsXTabControls") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_tabControls(L"CONTROLS");
+			return s_tabControls;
+		}
+
+		if ( stricmp(label, "GUI:AudioDriverOptions") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_audioDriverOptions(L"AUDIO BACKEND OPTIONS");
+			return s_audioDriverOptions;
+		}
+
+		if ( stricmp(label, "GUI:AudioDriverLabel") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_audioDriverLabel(L"AUDIO DRIVER");
+			return s_audioDriverLabel;
+		}
+
+		if ( stricmp(label, "GUI:AudioDriverActive") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_audioDriverActive(L"Active Driver");
+			return s_audioDriverActive;
+		}
+
+		if ( stricmp(label, "GUI:AudioDriverRestartNote") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_audioDriverNote(L"Changing the audio driver requires restarting the game.");
+			return s_audioDriverNote;
+		}
+
+		if ( stricmp(label, "GUI:ControlsOptions") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_controlsOptions(L"CONTROLS & INPUT OPTIONS");
+			return s_controlsOptions;
+		}
+
+		if ( stricmp(label, "GUI:ControlsNoPlatformOptions") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_controlsEmpty(L"No platform-specific control options are available on this OS.");
+			return s_controlsEmpty;
+		}
+
 		// string not found
 		if( exists )
 			*exists = FALSE;
 
 		// See if we already have the missing string
+		AsciiString missingLabel;
+		missingLabel.format("MISSING: '%s'", label);
 		UnicodeString missingString;
-		missingString.format(L"MISSING: '%hs'", label);
+		missingString.translate(missingLabel);
 
 		NoString *noString = m_noStringList;
 

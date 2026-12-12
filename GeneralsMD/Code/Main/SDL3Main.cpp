@@ -55,6 +55,8 @@ extern "C" void gx_clamp_render_resolution(int *width, int *height);
 #include "Common/Debug.h"
 #include "Common/version.h"  // GeneralsX @bugfix BenderAI 14/02/2026 Version class + TheVersion extern
 #include "SDL3GameEngine.h"
+#include "SDL3Device/SDL3SplashScreen.h"
+#include "AudioDriver/AudioDriver.h"
 
 // DXVK WSI
 #define DXVK_WSI_SDL3 1
@@ -167,53 +169,6 @@ static void FilterSoftwareVulkanICDs()
 }
 
 /**
- * FilterPipeWireOpenAL
- *
- * Sets ALSOFT_DRIVERS to skip PipeWire, falling back to pulse/alsa.
- *
- * Workaround for openal-soft PipeWire backend crash: alcOpenDevice() segfaults
- * inside the PipeWire backend while opening the default playback device.
- * The crash occurs in PipeWire's stream/context internals and is unrecoverable
- * from userspace. Excluding PipeWire via ALSOFT_DRIVERS causes openal-soft to
- * fall back to the PulseAudio backend, which works correctly on PipeWire systems
- * via the PulseAudio compatibility layer.
- *
- * NOTE: openal-soft reads ALSOFT_DRIVERS from a static global constructor when
- * libopenal.so is loaded by the dynamic linker, which is before main() runs.
- * This function is therefore only effective for builds that use lazy
- * initialization. The authoritative fix is in the launch scripts (run-linux-zh.sh
- * etc.), which set ALSOFT_DRIVERS before the binary starts.
- *
- * Only applied when ALSOFT_DRIVERS is not already set by the user.
- *
- * GeneralsX @bugfix 09/03/2026
- */
-static void FilterPipeWireOpenAL()
-{
-	// GeneralsX @bugfix Copilot 24/03/2026 PipeWire/OpenAL workaround is Linux-only; keep macOS CoreAudio backend selection untouched.
-	#if defined(__linux__)
-	// Crash: alcOpenDevice() hits 'movaps %xmm1,0x26260(%rbx)' — SSE movaps requires
-	// 16-byte alignment; a misaligned ALCdevice struct faults regardless of backend.
-	// Disabling CPU extensions forces openal-soft to use scalar code that has no
-	// alignment requirements. Also exclude pipewire which has its own crash at
-	// device-open time on PipeWire 1.4.x.
-	// NOTE: these env vars are authoritative only when set before the binary loads
-	// (openal-soft reads them from a static constructor). The launch scripts set them
-	// first; this is a best-effort fallback for lazy-init builds.
-	if (!getenv("ALSOFT_DISABLE_CPU_EXTS")) {
-		setenv("ALSOFT_DISABLE_CPU_EXTS", "all", 1);
-		fprintf(stderr, "INFO: OpenAL: ALSOFT_DISABLE_CPU_EXTS=all (movaps alignment crash workaround)\n");
-	}
-	if (!getenv("ALSOFT_DRIVERS")) {
-		setenv("ALSOFT_DRIVERS", "pulse,alsa,oss,jack,null,wave", 1);
-		fprintf(stderr, "INFO: OpenAL: ALSOFT_DRIVERS=pulse,alsa,oss,jack,null,wave (pipewire excluded)\n");
-	}
-	#else
-	fprintf(stderr, "INFO: OpenAL: keeping default driver selection on non-Linux platform\n");
-	#endif
-}
-
-/**
  * CreateGameEngine
  *
  * Factory function for SDL3GameEngine on Linux.
@@ -274,6 +229,10 @@ int main(int argc, char* argv[])
 		CommandLine::parseCommandLineForStartup();
 
 		// GeneralsX @bugfix Copilot 17/05/2026 Skip SDL3 window bootstrap for CLI/headless replay execution.
+#if defined(SAGE_USE_WEBGPU)
+		setenv("CNC_GENERALS_ZH_PATH", "/GeneralsZH", 0);
+		setenv("CNC_GENERALS_PATH", "/Generals", 0);
+#endif
 		const bool isHeadlessMode = (TheGlobalData != nullptr && TheGlobalData->m_headless);
 		if (isHeadlessMode) {
 			fprintf(stderr, "INFO: Headless mode detected, skipping SDL3 video/Vulkan window initialization\n");
@@ -389,13 +348,17 @@ int main(int argc, char* argv[])
 		}
 #else
 		// Set DXVK WSI driver before loading Vulkan
+#if defined(SAGE_USE_WEBGPU)
+		setenv("CNC_GENERALS_ZH_PATH", "/GeneralsZH", 1);
+		setenv("CNC_GENERALS_PATH", "/Generals", 1);
+#else
 		setenv("DXVK_WSI_DRIVER", "SDL3", 1);
 
 		// GeneralsX @bugfix BenderAI 06/03/2026 - Exclude LLVMpipe Vulkan ICD before loading Vulkan.
 		// libvulkan_lvp.so crashes during static initialization with LLVM 20.x when the Vulkan
 		// loader enumerates all ICDs. Restrict to hardware ICDs first.
 		FilterSoftwareVulkanICDs();
-		FilterPipeWireOpenAL();
+		GeneralsX::Audio::preInitAudioDriver();
 
 		// Load Vulkan library for DXVK DirectX8→Vulkan translation
 		fprintf(stderr, "INFO: Loading Vulkan library...\n");
@@ -403,10 +366,16 @@ int main(int argc, char* argv[])
 			fprintf(stderr, "WARNING: Failed to load Vulkan: %s\n", SDL_GetError());
 			fprintf(stderr, "WARNING: Continuing without Vulkan (may use software rendering)\n");
 		}
+#endif
 
-		// Create SDL3 window with Vulkan support
-		fprintf(stderr, "INFO: Creating SDL3 Vulkan window...\n");
+		// Create SDL3 window
+		fprintf(stderr, "INFO: Creating SDL3 window...\n");
+#if defined(SAGE_USE_WEBGPU)
+		// Browser canvas size is synced by WebGPUContext/W3DDisplay; avoid SDL_WINDOW_RESIZABLE so CSS letterboxing does not skew mouse scaling.
+		Uint32 windowFlags = SDL_WINDOW_HIDDEN;
+#else
 		Uint32 windowFlags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;  // Start hidden, show after D3D init
+#endif
 #ifdef __APPLE__
 		// GeneralsX @bugfix macOS HiDPI: request a native-resolution (Retina) Metal drawable so the
 		// DXVK swapchain renders at physical pixels instead of being upscaled by the compositor.
@@ -432,6 +401,7 @@ int main(int argc, char* argv[])
 		// order — not necessarily the OS primary display. On multi-monitor setups the game could open on
 		// a secondary monitor, and fullscreen then inherited that same wrong display. Pin the initial
 		// placement to the primary display while the window is still hidden, so there is no visible jump.
+#if !defined(SAGE_USE_WEBGPU)
 		{
 			const SDL_DisplayID primaryDisplay = SDL_GetPrimaryDisplay();
 			if (primaryDisplay != 0) {
@@ -445,10 +415,14 @@ int main(int argc, char* argv[])
 				fprintf(stderr, "WARNING: SDL_GetPrimaryDisplay failed: %s\n", SDL_GetError());
 			}
 		}
+#endif
 
 		// Store window handle globally (cast SDL_Window* to HWND for compatibility)
 		ApplicationHWnd = (HWND)TheSDL3Window;
 		fprintf(stderr, "INFO: SDL3 window created successfully\n");
+#if !defined(SAGE_USE_WEBGPU)
+		gx::SDL3SplashScreen::show("Command & Conquer Generals: Zero Hour");
+#endif
 		}
 
 		// Call cross-platform game entry point
