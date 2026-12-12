@@ -29,6 +29,17 @@ elseif(ICU_FOUND)
     endif()
     target_compile_definitions(deps_icu PUBLIC RTS_HAS_ICU)
     message(STATUS "ICU4C: linked via find_package")
+elseif(EMSCRIPTEN)
+    # GeneralsX @build dx8wasm - the browser build has no vcpkg, and Emscripten's wchar_t is 32-bit,
+    # so utf8.cpp needs linked ICU (it #errors without it). Use Emscripten's ICU port: -sUSE_ICU
+    # installs the unicode/ headers into the sysroot at compile time and links libicu_common (plus
+    # stub data: only the u_strTo/FromUTF* converters are used, which need no ICU data) at link
+    # time, picking the -mt variant under -pthread. PUBLIC so z_generals' link gets the flag too.
+    set(RTS_ICU_LINKED TRUE)
+    target_compile_options(deps_icu PUBLIC -sUSE_ICU=1)
+    target_link_options(deps_icu PUBLIC -sUSE_ICU=1)
+    target_compile_definitions(deps_icu PUBLIC RTS_HAS_ICU)
+    message(STATUS "ICU4C: Emscripten port (-sUSE_ICU=1)")
 else()
     message(FATAL_ERROR "ICU4C is required on non-Windows platforms. Install libicu or enable vcpkg.")
 endif()
