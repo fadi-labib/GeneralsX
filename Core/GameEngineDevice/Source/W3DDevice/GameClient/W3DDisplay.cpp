@@ -39,12 +39,17 @@ static void drawFramerateBar();
 #include <functional>
 #include <stdlib.h>
 #include <windows.h>
+#ifdef SAGE_USE_SDL3
+#include "SDL3Device/SDL3SplashScreen.h"
+#endif
 // GeneralsX @bugfix BenderAI 13/02/2026 - io.h is Windows-specific, use unistd.h on Linux
 #ifdef _WIN32
 #include <io.h>
 #else
 #include <unistd.h> // access() for file existence checks
-#include <SDL3/SDL.h> // For SDL_ShowWindow() on Linux
+#endif
+#ifdef SAGE_USE_SDL3
+#include <SDL3/SDL.h>
 #endif
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h> // EMSCRIPTEN_KEEPALIVE for gx_request_render_resolution
@@ -120,7 +125,6 @@ static void drawFramerateBar();
 #include "WW3D2/render2dsentence.h"
 #include "WW3D2/sortingrenderer.h"
 #include "WW3D2/textureloader.h"
-#include "WW3D2/dx8webbrowser.h"
 #include "WW3D2/mesh.h"
 #include "WW3D2/hlod.h"
 #include "WW3D2/meshmatdesc.h"
@@ -528,8 +532,6 @@ W3DDisplay::~W3DDisplay()
 	if (!TheGlobalData->m_headless)
 		WW3D::Shutdown();
 	WWMath::Shutdown();
-	if (!TheGlobalData->m_headless)
-		DX8WebBrowser::Shutdown();
 	delete TheW3DFileSystem;
 	TheW3DFileSystem = nullptr;
 
@@ -645,6 +647,9 @@ static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, 
 	// Browser fullscreen requires a user gesture, and each toggle resizes the canvas,
 	// which shifts the mouse coordinate mapping (clicks land differently every time) and
 	// causes a click->fullscreen->revert flicker. Always stay windowed on wasm.
+	// (Upstream's WebGPU port returns here after a bare SDL_SetWindowSize(render size);
+	// the dx8wasm build keeps taking the windowed branch below, which also converts the
+	// render size to logical points, as it did before the 2026-12 merge.)
 	windowed = TRUE;
 #endif
 
@@ -1380,12 +1385,13 @@ void W3DDisplay::init()
 		}
 
 		// GeneralsX @bugfix felipebraz 16/02/2026 Show window after DirectX8/DXVK initialized
-		#ifndef _WIN32
+		#ifdef SAGE_USE_SDL3
 		extern SDL_Window* TheSDL3Window;
 		if (TheSDL3Window) {
 			fprintf(stderr, "DEBUG: Showing SDL3 window after WW3D init...\n");
 			SDL_ShowWindow(TheSDL3Window);
 		}
+		gx::SDL3SplashScreen::dismiss();
 		#endif
 
 		WW3D::Set_Prelit_Mode( WW3D::PRELIT_MODE_LIGHTMAP_MULTI_PASS );
@@ -1538,8 +1544,6 @@ void W3DDisplay::init()
 			m_nativeDebugDisplay->setFontHeight( 13 );
 			m_nativeDebugDisplay->setFontWidth( 9 );
 		}
-
-		DX8WebBrowser::Initialize();
 	}
 
 	// we're now online
@@ -2456,9 +2460,9 @@ void W3DDisplay::update()
 	// TheSuperHackers @bugfix The client updates have moved here from W3DDisplay::draw, so that
 	// they also advance when the draw is skipped, for example when the window is minimized.
 
-	Bool freezeTime = TheFramePacer->isTimeFrozen() || TheFramePacer->isGameHalted();
+	const Bool freezeTime = TheFramePacer->isTimeFrozen();
 
-	if (!freezeTime && TheScriptEngine->isTimeFast())
+	if ((!freezeTime || TheFramePacer->isGameHalted()) && TheScriptEngine->isTimeFast())
 	{
 		/// @todo: I'm assuming the first view is our main 3D view.
 		W3DView *primaryW3DView=(W3DView *)getFirstView();
@@ -2594,12 +2598,12 @@ AGAIN:
   	//
 	//PredictiveLODOptimizerClass::Optimize_LODs( 5000 );
 
-	Bool freezeTime = TheFramePacer->isTimeFrozen() || TheFramePacer->isGameHalted();
-
 	/// @todo: I'm assuming the first view is our main 3D view.
 	W3DView *primaryW3DView=(W3DView *)getFirstView();
 
-	if (!freezeTime && TheScriptEngine->isTimeFast())
+	const Bool freezeTime = TheFramePacer->isTimeFrozen();
+
+	if ((!freezeTime || TheFramePacer->isGameHalted()) && TheScriptEngine->isTimeFast())
 	{
 		return;
 	}
@@ -2644,7 +2648,16 @@ AGAIN:
 			// TheSuperHackers @info The views are updated in W3DDisplay::update, except in the repeated passes
 			// of this loop, which keep moving the camera while the time is frozen for a camera movement.
 			if (!viewsUpdated)
+			{
+				if (getSimulationRate() == 60)
+				{
+					// GeneralsX @bugfix Codex 26/11/2026 Sample and pace each frozen cinematic render just like an outer frame.
+					if (TheFramePacer->getActualLogicTimeScaleFps(FramePacer::IgnoreFrozenTime) <= 0)
+						break;
+					TheFramePacer->update();
+				}
 				updateViews();
+			}
 
 			TheParticleSystemManager->DRAW();
 
@@ -2657,6 +2670,8 @@ AGAIN:
 			if (TheW3DProjectedShadowManager)
 				TheW3DProjectedShadowManager->updateRenderTargetTextures();
 		}
+		else if (getSimulationRate() == 60 && !viewsUpdated)
+			break; // The outer loop services the window until the device can advance the camera again.
 
 		viewsUpdated = FALSE;
 		// Switch to offscreen RT AFTER pre-render (shadows/water) completes, BEFORE main render.
@@ -2706,6 +2721,19 @@ AGAIN:
 				if (TheW3DPostProcess)
 				{
 					TheW3DPostProcess->endSceneAndApply();
+				}
+
+				// GeneralsX @feature ClaudeCode 22/11/2026 Menus are laid out in the centred UI layout rect on displays wider
+				// than 16:9. Cover the shell map on both sides of that rect so the menu sits between black bars.
+				if (TheGameLogic && TheGameLogic->isInShellGame())
+				{
+					const Int uiOriginX = getUILayoutOriginX();
+					if (uiOriginX > 0)
+					{
+						const UnsignedInt barColor = 0xFF000000;
+						drawFillRect( 0, 0, uiOriginX, m_height, barColor );
+						drawFillRect( uiOriginX + getUILayoutWidth(), 0, m_width - uiOriginX - getUILayoutWidth(), m_height, barColor );
+					}
 				}
 
 				// draw the user interface
@@ -2829,7 +2857,7 @@ AGAIN:
 
 		if (TheScriptEngine->isTimeFrozenDebug() || TheScriptEngine->isTimeFrozenScript() || TheGameLogic->isGamePaused())
 		{
-			freezeTime = false; // We're frozen for debug or for pause, and need to continue out of the loop.
+			break; // We're frozen for debug or for pause, and need to break out of the loop.
 		}
 
 	} while (freezeTime && !TheTacticalView->isCameraMovementFinished());
@@ -3646,26 +3674,26 @@ VideoBuffer*	W3DDisplay::createVideoBuffer()
 
 	WW3DFormat displayFormat = Renderer::Get_Back_Buffer_Format();
 
-	if ( DX8Wrapper::Get_Current_Caps()->Support_Texture_Format( displayFormat ))
+	if ( Renderer::Supports_Texture_Format( displayFormat ))
 	{
 		format = W3DVideoBuffer::W3DFormatToType( displayFormat );
 	}
 
 	if ( format == VideoBuffer::TYPE_UNKNOWN )
 	{
-		if ( DX8Wrapper::Get_Current_Caps()->Support_Texture_Format( WW3D_FORMAT_X8R8G8B8 ))
+		if ( Renderer::Supports_Texture_Format( WW3D_FORMAT_X8R8G8B8 ))
 		{
 			format = VideoBuffer::TYPE_X8R8G8B8;
 		}
-		else if ( DX8Wrapper::Get_Current_Caps()->Support_Texture_Format( WW3D_FORMAT_R8G8B8 ))
+		else if ( Renderer::Supports_Texture_Format( WW3D_FORMAT_R8G8B8 ))
 		{
 			format = VideoBuffer::TYPE_R8G8B8;
 		}
-		else if ( DX8Wrapper::Get_Current_Caps()->Support_Texture_Format( WW3D_FORMAT_R5G6B5 ))
+		else if ( Renderer::Supports_Texture_Format( WW3D_FORMAT_R5G6B5 ))
 		{
 			format = VideoBuffer::TYPE_R5G6B5;
 		}
-		else if ( DX8Wrapper::Get_Current_Caps()->Support_Texture_Format( WW3D_FORMAT_X1R5G5B5 ))
+		else if ( Renderer::Supports_Texture_Format( WW3D_FORMAT_X1R5G5B5 ))
 		{
 			format = VideoBuffer::TYPE_X1R5G5B5;
 		}

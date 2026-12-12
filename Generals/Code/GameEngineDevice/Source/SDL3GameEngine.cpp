@@ -26,16 +26,13 @@
 ** Based on fighter19 reference implementation.
 */
 
-#ifndef _WIN32
+// GeneralsX @feature fbraz 26/11/2026 Enable SDL3 windowing and input on Windows builds
+#if defined(SAGE_USE_SDL3) || !defined(_WIN32)
 
 #include "SDL3GameEngine.h"
+#include "AudioDriver/AudioDriver.h"
+#include "Common/AudioSettings.h"
 #include "Common/GameAudio.h"
-// GeneralsX @build Mr. Meeseeks 16/06/2026 Make audio headers mutually exclusive to avoid redefinition conflicts
-#ifdef SAGE_USE_MINIAUDIO
-#include "MiniAudioDevice/MiniAudioManager.h"
-#elif defined(SAGE_USE_OPENAL)
-#include "OpenALAudioDevice/OpenALAudioManager.h"
-#endif
 #include "SDL3Device/GameClient/SDL3Mouse.h"
 #include "SDL3Device/GameClient/SDL3Keyboard.h"
 #include "GameClient/Mouse.h"
@@ -50,12 +47,14 @@
 #include "W3DDevice/Common/W3DFunctionLexicon.h"
 #include "W3DDevice/Common/W3DRadar.h"
 #include "W3DDevice/GameClient/W3DParticleSys.h"
-#include "W3DDevice/GameClient/W3DWebBrowser.h"
 #include "StdDevice/Common/StdLocalFileSystem.h"
 #include "Common/BIGFileSystem.h"
 #include "Common/GlobalData.h"
+#include "Common/MessageStream.h"
 #include <SDL3/SDL.h>
+#ifndef _WIN32
 #include <SDL3/SDL_vulkan.h>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -270,15 +269,22 @@ void SDL3GameEngine::pollSDL3Events(void)
 	while (SDL_PollEvent(&event)) {
 		switch (event.type) {
 			case SDL_EVENT_QUIT:
-				m_quitting = true;
-				break;
-
 			case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-				m_quitting = true;
+				// GeneralsX @bugfix fbraz3 26/11/2026 Route window close through instant-quit message when MessageStream is ready.
+				if (!m_quitting) {
+					if (TheMessageStream && TheMessageStream->isReadyForMessages()) {
+						TheMessageStream->appendMessage(GameMessage::MSG_META_DEMO_INSTANT_QUIT);
+					} else {
+						m_quitting = true;
+					}
+				}
 				break;
 
 			case SDL_EVENT_WINDOW_FOCUS_GAINED:
 				m_IsActive = true;
+				if (TheAudio) {
+					TheAudio->unmuteAudio(AudioManager::MuteAudioReason_WindowFocus);
+				}
 				if (TheMouse) {
 					TheMouse->regainFocus();
 					TheMouse->refreshCursorCapture();
@@ -287,6 +293,9 @@ void SDL3GameEngine::pollSDL3Events(void)
 
 			case SDL_EVENT_WINDOW_FOCUS_LOST:
 				m_IsActive = false;
+				if (TheAudio && !TheAudio->getAudioSettings()->m_playAudioInBackground) {
+					TheAudio->muteAudio(AudioManager::MuteAudioReason_WindowFocus);
+				}
 				if (m_IsTextInputActive) {
 					SDL_StopTextInput(m_SDLWindow);
 					m_IsTextInputActive = false;
@@ -561,14 +570,6 @@ ParticleSystemManager* SDL3GameEngine::createParticleSystemManager(Bool dummy)
 	return NEW W3DParticleSystemManager;
 }
 
-WebBrowser *SDL3GameEngine::createWebBrowser(void)
-{
-	// WebBrowser uses Windows COM (CComObject<W3DWebBrowser>)
-	// Not available on Linux - return nullptr
-	fprintf(stderr, "WARNING: WebBrowser not available on Linux platform\n");
-	return nullptr;
-}
-
 /**
  * Factory method: AudioManager
  * GeneralsX @feature BenderAI 10/03/2026 - Use OpenAL when available, otherwise silent dummy
@@ -577,19 +578,8 @@ WebBrowser *SDL3GameEngine::createWebBrowser(void)
  */
 AudioManager *SDL3GameEngine::createAudioManager(Bool dummy)
 {
-	(void)dummy;
 	fprintf(stderr, "INFO: SDL3GameEngine::createAudioManager()\n");
-
-#ifdef SAGE_USE_MINIAUDIO
-	fprintf(stderr, "INFO: Creating MiniAudio audio backend\n");
-	return NEW MiniAudioManager;
-#elif defined(SAGE_USE_OPENAL)
-	fprintf(stderr, "INFO: Using OpenAL audio backend\n");
-	return NEW OpenALAudioManager;
-#else
-	fprintf(stderr, "INFO: No audio backend available - using AudioManagerDummy\n");
-	return NEW AudioManagerDummy;
-#endif
+	return GeneralsX::Audio::createAudioManager(dummy);
 }
 
 #endif // !_WIN32

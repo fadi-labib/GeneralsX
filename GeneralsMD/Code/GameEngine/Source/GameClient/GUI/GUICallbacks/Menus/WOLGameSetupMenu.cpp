@@ -507,24 +507,6 @@ static void playerTooltip(GameWindow *window,
 	TheMouse->setCursorTooltip( tooltip, -1, nullptr, 1.5f ); // the text and width are the only params used.  the others are the default values.
 }
 
-void gameAcceptTooltip(GameWindow *window, WinInstanceData *instData, UnsignedInt mouse)
-{
-	Int x, y;
-	x = LOLONGTOSHORT(mouse);
-	y = HILONGTOSHORT(mouse);
-
-	Int winPosX, winPosY, winWidth, winHeight;
-
-	window->winGetScreenPosition(&winPosX, &winPosY);
-
-	window->winGetSize(&winWidth, &winHeight);
-
-	if ((x > winPosX && x < (winPosX + winWidth)) && (y > winPosY && y < (winPosY + winHeight)))
-	{
-		TheMouse->setCursorTooltip(TheGameText->fetch("TOOLTIP:GameAcceptance"), -1, nullptr);
-	}
-}
-
 void pingTooltip(GameWindow *window, WinInstanceData *instData, UnsignedInt mouse)
 {
 	Int x, y;
@@ -1532,10 +1514,17 @@ void InitWOLGameGadgets()
 		if(theGameInfo->getLocalSlotNum() != i)
 		{
 			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:Open"),GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
+			GadgetComboBoxSetItemData(comboBoxPlayer[i], 0, (void *)SLOT_OPEN);
 			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:Closed"),GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
+			GadgetComboBoxSetItemData(comboBoxPlayer[i], 1, (void *)SLOT_CLOSED);
 			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:EasyAI"),GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
+			GadgetComboBoxSetItemData(comboBoxPlayer[i], 2, (void *)SLOT_EASY_AI);
 			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:MediumAI"),GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
+			GadgetComboBoxSetItemData(comboBoxPlayer[i], 3, (void *)SLOT_MED_AI);
 			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:HardAI"),GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
+			GadgetComboBoxSetItemData(comboBoxPlayer[i], 4, (void *)SLOT_BRUTAL_AI);
+			GadgetComboBoxAddEntry(comboBoxPlayer[i],UnicodeString(L"Maverick Army"),GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
+			GadgetComboBoxSetItemData(comboBoxPlayer[i], 5, (void *)SLOT_MAVERICK_AI);
 			GadgetComboBoxSetSelectedPos(comboBoxPlayer[i],0);
 		}
 		else
@@ -2062,10 +2051,17 @@ void WOLGameSetupMenuUpdate( WindowLayout * layout, void *userData)
 						GadgetComboBoxReset(comboBoxPlayer[i]);
 						if (TheNGMPGame && TheNGMPGame->getLocalSlotNum() != i) {
 							GadgetComboBoxAddEntry(comboBoxPlayer[i], TheGameText->fetch("GUI:Open"), GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
+							GadgetComboBoxSetItemData(comboBoxPlayer[i], 0, (void *)SLOT_OPEN);
 							GadgetComboBoxAddEntry(comboBoxPlayer[i], TheGameText->fetch("GUI:Closed"), GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
+							GadgetComboBoxSetItemData(comboBoxPlayer[i], 1, (void *)SLOT_CLOSED);
 							GadgetComboBoxAddEntry(comboBoxPlayer[i], TheGameText->fetch("GUI:EasyAI"), GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
+							GadgetComboBoxSetItemData(comboBoxPlayer[i], 2, (void *)SLOT_EASY_AI);
 							GadgetComboBoxAddEntry(comboBoxPlayer[i], TheGameText->fetch("GUI:MediumAI"), GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
+							GadgetComboBoxSetItemData(comboBoxPlayer[i], 3, (void *)SLOT_MED_AI);
 							GadgetComboBoxAddEntry(comboBoxPlayer[i], TheGameText->fetch("GUI:HardAI"), GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
+							GadgetComboBoxSetItemData(comboBoxPlayer[i], 4, (void *)SLOT_BRUTAL_AI);
+							GadgetComboBoxAddEntry(comboBoxPlayer[i], UnicodeString(L"Maverick Army"), GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
+							GadgetComboBoxSetItemData(comboBoxPlayer[i], 5, (void *)SLOT_MAVERICK_AI);
 							GadgetComboBoxSetSelectedPos(comboBoxPlayer[i], 0);
 							comboBoxPlayer[i]->winEnable(TRUE);
 						} else if (TheNGMPGame) {
@@ -3241,8 +3237,11 @@ WindowMsgHandledType WOLGameSetupMenuSystem( GameWindow *window, UnsignedInt msg
 						  // Get
 						  Int pos = -1;
 						  GadgetComboBoxGetSelectedPos(comboBoxPlayer[i], &pos);
-						  if( pos != SLOT_PLAYER && pos >= 0)
+						  if( pos >= 0 )
 						  {
+							  const SlotState selectedState = (SlotState)(intptr_t)GadgetComboBoxGetItemData(comboBoxPlayer[i], pos);
+							  if( selectedState == SLOT_PLAYER )
+								  continue;
 							  if( myGame->getSlot(i)->getState() == SLOT_PLAYER )
 							  {
 								  PeerRequest req;
@@ -3256,23 +3255,23 @@ WindowMsgHandledType WOLGameSetupMenuSystem( GameWindow *window, UnsignedInt msg
 								  TheGameSpyPeerMessageQueue->addRequest(req);
 
 								  UnicodeString name = myGame->getSlot(i)->getName();
-								  myGame->getSlot(i)->setState(SlotState(pos));
+								  myGame->getSlot(i)->setState(selectedState);
 								  myGame->resetAccepted();
 								  if (TheGameSpyInfo) TheGameSpyInfo->setGameOptions();
 #if defined(SAGE_USE_NGMP)
 								  if (pLobbyInterface != nullptr)
 								  {
 									  pLobbyInterface->UpdateCurrentLobby_KickUser(0, name);
-									  pLobbyInterface->UpdateCurrentLobby_SetSlotState(i, pos);
+									  pLobbyInterface->UpdateCurrentLobby_SetSlotState(i, static_cast<uint16_t>(selectedState));
 								  }
 #endif
 								  WOLDisplaySlotList();
 								  //TheLAN->OnPlayerLeave(name);
 							  }
-							  else if( myGame->getSlot(i)->getState() != pos )
+							  else if( myGame->getSlot(i)->getState() != selectedState )
 							  {
 								  Bool wasAI = (myGame->getSlot(i)->isAI());
-								  myGame->getSlot(i)->setState(SlotState(pos));
+								  myGame->getSlot(i)->setState(selectedState);
 								  Bool isAI = (myGame->getSlot(i)->isAI());
 								  myGame->resetAccepted();
 								  if (wasAI ^ isAI)
@@ -3284,7 +3283,7 @@ WindowMsgHandledType WOLGameSetupMenuSystem( GameWindow *window, UnsignedInt msg
 #if defined(SAGE_USE_NGMP)
 								  if (pLobbyInterface != nullptr)
 								  {
-									  pLobbyInterface->UpdateCurrentLobby_SetSlotState(i, pos);
+									  pLobbyInterface->UpdateCurrentLobby_SetSlotState(i, static_cast<uint16_t>(selectedState));
 								  }
 #endif
 								  WOLDisplaySlotList();

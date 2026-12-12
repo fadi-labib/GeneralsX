@@ -52,11 +52,11 @@
 //-----------------------------------------------------------------------------
 
 //-----------------------------------------------------------------------------
-const Int DEFAULT_MAX_LIFESPAN = 10 * LOGICFRAMES_PER_SECOND;
+static inline Int getDefaultMaxLifespan() { return 10 * LOGICFRAMES_PER_SECOND; }
 
 //-----------------------------------------------------------------------------
 DumbProjectileBehaviorModuleData::DumbProjectileBehaviorModuleData() :
-	m_maxLifespan(DEFAULT_MAX_LIFESPAN),
+	m_maxLifespan(getDefaultMaxLifespan()),
 	m_detonateCallsKill(FALSE),
 	m_orientToFlightPath(TRUE),
 	m_tumbleRandomly(FALSE),
@@ -381,9 +381,10 @@ void DumbProjectileBehavior::projectileFireAtObjectOrPosition( const Object *vic
  	PhysicsBehavior* physics = projectile->getPhysics();
  	if ( d->m_tumbleRandomly && physics)
 	{
-		physics->setPitchRate( GameLogicRandomValueReal( -1.0f/PI, 1.0f/PI ) );
-		physics->setYawRate( GameLogicRandomValueReal( -1.0f/PI, 1.0f/PI ) );
-		physics->setRollRate( GameLogicRandomValueReal( -1.0f/PI, 1.0f/PI ) );
+		// GeneralsX @feature Codex 22/11/2026 Preserve projectile spin per second at the native step size.
+		physics->setPitchRate( logicRateFromBaseRate(GameLogicRandomValueReal( -1.0f/PI, 1.0f/PI )) );
+		physics->setYawRate( logicRateFromBaseRate(GameLogicRandomValueReal( -1.0f/PI, 1.0f/PI )) );
+		physics->setRollRate( logicRateFromBaseRate(GameLogicRandomValueReal( -1.0f/PI, 1.0f/PI )) );
 	}
 
 	m_flightPathStart = *getObject()->getPosition();

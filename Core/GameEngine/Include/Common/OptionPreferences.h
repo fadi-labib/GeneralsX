@@ -70,6 +70,17 @@ public:
 	Bool getArchiveReplaysEnabled() const;
 	Bool getAlternateMouseModeEnabled();
 	Bool getRightMouseScrollWithAlternateMouseEnabled() const;
+	// GeneralsX @feature fbraz3 20/11/2026 Option to enable/disable Command+Left-Click-Drag map panning on macOS
+	Bool getCommandDragScrollEnabled() const;
+	void setCommandDragScrollEnabled(Bool val);
+	// GeneralsX @feature ClaudeCode 22/11/2026 Hor+ camera projection options for displays wider than 16:9
+	Bool getUltrawideHorPlusEnabled() const;
+	void setUltrawideHorPlusEnabled(Bool val);
+	Real getUltrawideMaxHorizontalFOV() const;
+	void setUltrawideMaxHorizontalFOV(Real val);
+	// GeneralsX @feature ClaudeCode 22/11/2026 Centred 16:9 UI layout on displays wider than 16:9
+	Bool getUltrawideUIEnabled() const;
+	void setUltrawideUIEnabled(Bool val);
 	Bool getRetaliationModeEnabled();
 	Bool getDoubleClickAttackMoveEnabled();
 	Int getJpegQuality() const;
@@ -96,6 +107,7 @@ public:
 	Real getSpeechVolume();
 	Real getMusicVolume();
 	Real getMoneyTransactionVolume() const;
+	Bool getPlayAudioInBackground() const;
 	Bool saveCameraInReplays();
 	Bool useCameraInReplays();
 	Bool getPlayerObserverEnabled() const;
@@ -131,6 +143,8 @@ public:
 	Bool getShowMoneyPerMinute() const;
 
 	Real getMaxCameraHeight() const;
+	// GeneralsX @feature grege117 20/11/2026 Expose the configurable wheel zoom step count.
+	Int getWheelZoomStepCount() const;
 	Real getMinCameraHeight() const;
 	Real getCameraPitch() const;
 	Real getTerrainDrawDistanceScale() const;
@@ -176,4 +190,8 @@ public:
 	void setPostProcessHDR(Bool val);
 	void setPostProcessFXAA(Bool val);
 	void setAirUnitGroundIndicator(Bool val);
+
+	// GeneralsX @feature Mr. Meeseeks 12/06/2026 Audio driver selection preference
+	AsciiString getAudioDriver() const;
+	void setAudioDriver(const AsciiString &driver);
 };

@@ -60,7 +60,6 @@
 #include "Common/LatchRestore.h"
 #include "Common/MapObject.h"
 #include "Common/MultiplayerSettings.h"
-#include "Common/OSDisplay.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -1017,7 +1016,7 @@ void GameLogic::updateDisplayBusyState()
 	const Bool busySystem = isInInteractiveGame() && !isGamePaused();
 	const Bool busyDisplay = busySystem && !TheGlobalData->m_headless;
 
-	OSDisplaySetBusyState(busyDisplay, busySystem);
+	TheGameEngine->setBusyState(busyDisplay, busySystem);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1372,6 +1371,10 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 					case SLOT_EASY_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_EASY); break;
 					case SLOT_MED_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_NORMAL); break;
 					case SLOT_BRUTAL_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD); break;
+					case SLOT_MAVERICK_AI :
+						d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD);
+						d.setBool(TheKey_skirmishMaverickAI, true);
+						break;
 					default: break;	 // no setting.
 				}
 			}
@@ -2923,6 +2926,13 @@ void GameLogic::friend_awakenUpdateModule(Object* obj, UpdateModulePtr u, Unsign
 	{
 		if (idx < 0 || idx >= m_sleepyUpdates.size())
 		{
+			// GeneralsX @bugfix fbraz3 28/11/2026 During savegame load, UpdateModule::xfer resets m_indexInLogic to -1
+			// until GameLogic::loadPostProcess rebuilds m_sleepyUpdates. Record the wake frame instead of crashing (#239).
+			if (idx == -1 && TheGameState != nullptr && TheGameState->isInLoadGame())
+			{
+				u->friend_setNextCallFrame(whenToWakeUp);
+				return;
+			}
 			RELEASE_CRASH("fatal error! sleepy update module illegal index.");
 			return;
 		}
@@ -3390,11 +3400,14 @@ void GameLogic::update()
 	if (generateForMP && m_frame == 0 && rts::isMultiplayerGame(TheRecorder->getGameMode()))
 		generateForMP = FALSE;
 #endif
+	// GeneralsX @bugfix Captain97r 26/11/2026 Use the file's interval only during playback, so the next game retains its configured cadence.
+	const bool isPlayback = TheRecorder && TheRecorder->isPlaybackMode();
+	const Int soloCRCInterval = isPlayback ? TheRecorder->getGameInfo()->getCRCInterval() : GameInfo::clampCRCInterval(REPLAY_CRC_INTERVAL);
 #ifdef DEBUG_CRC
-	Bool generateForSolo = isSoloGameOrReplay && ((m_frame && (m_frame%100 == 0)) ||
-		(getFrame() >= TheCRCFirstFrameToLog && getFrame() < TheCRCLastFrameToLog && ((m_frame % REPLAY_CRC_INTERVAL) == 0)));
+	Bool generateForSolo = isSoloGameOrReplay && ((m_frame && (m_frame % GameInfo::defaultCRCInterval == 0)) ||
+		(getFrame() >= TheCRCFirstFrameToLog && getFrame() < TheCRCLastFrameToLog && ((m_frame % soloCRCInterval) == 0)));
 #else
-	Bool generateForSolo = isSoloGameOrReplay && ((m_frame % REPLAY_CRC_INTERVAL) == 0);
+	Bool generateForSolo = isSoloGameOrReplay && ((m_frame % soloCRCInterval) == 0);
 #endif // DEBUG_CRC
 
 	if (generateForSolo || generateForMP)
@@ -3404,7 +3417,6 @@ void GameLogic::update()
 		// TheSuperHackers @tweak Caball009 30/09/2026 Playback CRC is now separate from regular CRC,
 		// removing the need for the second parameter used to distinguish them. Older clients can still
 		// parse newer replays because GameMessage::getArgument returns false for the missing playback argument.
-		const bool isPlayback = TheRecorder && TheRecorder->isPlaybackMode();
 		const GameMessage::Type msgType = isPlayback ? GameMessage::MSG_LOGIC_CRC_PLAYBACK : GameMessage::MSG_LOGIC_CRC;
 		GameMessage *msg = newInstance(GameMessage)(msgType);
 		msg->appendIntegerArgument(m_CRC);

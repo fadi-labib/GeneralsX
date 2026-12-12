@@ -430,6 +430,7 @@ protected:
 	ConditionTemplate	m_conditionTemplates[Condition::NUM_ITEMS];
 	TCounter					m_counters[MAX_COUNTERS];
 	Int								m_numCounters;
+	Bool m_countdownHalfTick = FALSE;
 	TFlag							m_flags[MAX_FLAGS];
 	Int								m_numFlags;
 	AttackPriorityInfo m_attackPriorityInfo[MAX_ATTACK_PRIORITIES];

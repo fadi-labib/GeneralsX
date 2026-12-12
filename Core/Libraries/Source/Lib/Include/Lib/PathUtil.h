@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <Utility/stringex.h>
 #include <algorithm>
 #include <cctype>
 #include <string>
@@ -234,6 +235,18 @@ template <typename T> T* getFirstPathSeparator(T* path)
 	return nullptr;
 }
 
+// Copies a game-data path using native separators. Output needs strlen(path) + 1 bytes.
+inline void normalizePathSeparators(char* output, const char* path)
+{
+	const char separator = getNativePathSeparator();
+	while (*path)
+	{
+		*output++ = isPathSeparator(*path) ? separator : *path;
+		++path;
+	}
+	*output = 0;
+}
+
 // Returns a pointer to the last path separator of the given path.
 template <typename T> T* getLastPathSeparator(T* path)
 {
@@ -265,4 +278,32 @@ template <typename T> T* getExtension(T* path)
 			lastDot = nullptr;
 	}
 	return lastDot;
+}
+
+struct EnsureTrailingSeparatorInPathResult
+{
+	bool ok;
+	size_t length;
+};
+
+// Appends the native path separator unless the path is empty or already ends with a separator.
+// Fails when the buffer has no room for the separator. Returns the resulting path length.
+template <typename T> EnsureTrailingSeparatorInPathResult ensureTrailingSeparatorInPath(T* path, size_t size)
+{
+	EnsureTrailingSeparatorInPathResult result;
+	result.ok = true;
+	result.length = strlen_t(path);
+	if (result.length == 0 || isPathSeparator(path[result.length - 1]))
+	{
+		return result;
+	}
+	if (result.length + 1 >= size)
+	{
+		result.ok = false;
+		return result;
+	}
+	path[result.length] = getNativePathSeparator();
+	path[result.length + 1] = 0;
+	++result.length;
+	return result;
 }

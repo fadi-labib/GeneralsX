@@ -28,6 +28,8 @@
 
 #pragma once
 
+#include "Common/SimulationValue.h"
+
 #include "Common/AsciiString.h"
 
 enum { MAX_HW_PROVIDERS = 4 };
@@ -41,6 +43,14 @@ struct AudioSettings
 		, m_defaultMoneyTransactionVolume(1.0f)
 #elif RTS_ZEROHOUR
 		, m_defaultMoneyTransactionVolume(0.0f) // Uses zero volume by default because originally the money sounds did not work in Zero Hour
+#endif
+#ifdef __EMSCRIPTEN__
+		// GeneralsX @tweak dx8wasm - keep playing when the tab loses focus by default: browser builds before
+		// the upstream merge never muted on focus loss, and a tab that goes silent when you click the address
+		// bar or DevTools reads as a bug. A saved PlayAudioInBackground = no is still honoured.
+		, m_playAudioInBackground(true)
+#else
+		, m_playAudioInBackground(false)
 #endif
 	{
 	}
@@ -63,8 +73,8 @@ struct AudioSettings
 	                                       // The higher the exponent, the sharper the decline at the max range.
 	Int m_globalMinRange;
 	Int m_globalMaxRange;
-	Int m_drawableAmbientFrames;
-	Int m_fadeAudioFrames;
+	SimulationFrameValue<Int> m_drawableAmbientFrames;
+	SimulationFrameValue<Int> m_fadeAudioFrames;
 	UnsignedInt m_maxCacheSize;
 
 	Real m_minVolume;		// At volumes less than this, the sample will be culled.
@@ -87,6 +97,7 @@ struct AudioSettings
 	Real m_preferredSpeechVolume;
 	Real m_preferredMusicVolume;
 	Real m_preferredMoneyTransactionVolume; // TheSuperHackers @feature Modifies the volume of money deposit and withdraw sounds
+	Bool m_playAudioInBackground; // TheSuperHackers @feature L3-M 16/11/2026 Allows audio playback while the game window is unfocused
 
 	//The desired altitude of the microphone to improve panning relative to terrain.
 	Real m_microphoneDesiredHeightAboveTerrain;

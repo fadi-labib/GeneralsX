@@ -50,7 +50,7 @@
 #include "GameClient/Mouse.h"
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/ChallengeGenerals.h"
-#include "GameNetwork/GameSpy/LobbyUtils.h"
+#include "GameNetwork/LobbyTooltips.h"
 
 #include "GameNetwork/FirewallHelper.h"
 #include "GameNetwork/LANAPI.h"
@@ -65,7 +65,6 @@ extern char *LANnextScreen;
 extern Bool LANisShuttingDown;
 extern Bool LANbuttonPushed;
 extern void MapSelectorTooltip(GameWindow *window, WinInstanceData *instData,	UnsignedInt mouse);
-extern void gameAcceptTooltip(GameWindow *window, WinInstanceData *instData, UnsignedInt mouse);
 Color white = GameMakeColor( 255, 255, 255, 255 );
 static bool s_isIniting = FALSE;
 // window ids ------------------------------------------------------------------------------
@@ -115,6 +114,8 @@ static NameKeyType buttonSelectMapID = NAMEKEY_INVALID;
 static NameKeyType checkboxLimitSuperweaponsID = NAMEKEY_INVALID;
 static NameKeyType comboBoxStartingCashID = NAMEKEY_INVALID;
 static NameKeyType windowMapID = NAMEKEY_INVALID;
+// GeneralsX @feature Antigravity 07/12/2026 Display local LAN IP in the LAN game room for easy Direct IP sharing.
+static NameKeyType staticLocalIPID = NAMEKEY_INVALID;
 // Window Pointers ------------------------------------------------------------------------
 static GameWindow *parentLanGameOptions = nullptr;
 static GameWindow *buttonBack = nullptr;
@@ -126,6 +127,7 @@ static GameWindow *textEntryMapDisplay = nullptr;
 static GameWindow *checkboxLimitSuperweapons = nullptr;
 static GameWindow *comboBoxStartingCash = nullptr;
 static GameWindow *windowMap = nullptr;
+static GameWindow *staticLocalIP = nullptr;
 
 static GameWindow *comboBoxPlayer[MAX_SLOTS] = {0};
 static GameWindow *buttonAccept[MAX_SLOTS] = {0};
@@ -732,10 +734,17 @@ void InitLanGameGadgets()
 		if(localSlotNum != i)
 		{
 			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:Open"),white);
+			GadgetComboBoxSetItemData(comboBoxPlayer[i], 0, (void *)SLOT_OPEN);
 			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:Closed"),white);
+			GadgetComboBoxSetItemData(comboBoxPlayer[i], 1, (void *)SLOT_CLOSED);
 			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:EasyAI"),white);
+			GadgetComboBoxSetItemData(comboBoxPlayer[i], 2, (void *)SLOT_EASY_AI);
 			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:MediumAI"),white);
+			GadgetComboBoxSetItemData(comboBoxPlayer[i], 3, (void *)SLOT_MED_AI);
 			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:HardAI"),white);
+			GadgetComboBoxSetItemData(comboBoxPlayer[i], 4, (void *)SLOT_BRUTAL_AI);
+			GadgetComboBoxAddEntry(comboBoxPlayer[i],UnicodeString(L"Maverick Army"),white);
+			GadgetComboBoxSetItemData(comboBoxPlayer[i], 5, (void *)SLOT_MAVERICK_AI);
 			GadgetComboBoxSetSelectedPos(comboBoxPlayer[i],0);
 		}
 		/*
@@ -791,6 +800,56 @@ void InitLanGameGadgets()
 	if( buttonAccept[0] )
 		GadgetButtonSetEnabledColor(buttonAccept[0], acceptTrueColor );
 
+	// GeneralsX @feature Antigravity 07/12/2026 Dynamically create local IP label between Back and Start buttons in LAN game room.
+	staticLocalIPID = TheNameKeyGenerator->nameToKey( "LanGameOptionsMenu.wnd:StaticLocalIP" );
+	staticLocalIP = TheWindowManager->winGetWindowFromId( parentLanGameOptions, staticLocalIPID );
+	if (!staticLocalIP && buttonBack && buttonStart && TheWindowManager)
+	{
+		GameWindow *gadgetParent = buttonBack->winGetParent();
+		if (gadgetParent && gadgetParent == buttonStart->winGetParent())
+		{
+			ICoord2D backPos, backSize, startPos, startSize;
+			buttonBack->winGetPosition(&backPos.x, &backPos.y);
+			buttonBack->winGetSize(&backSize.x, &backSize.y);
+			buttonStart->winGetPosition(&startPos.x, &startPos.y);
+			buttonStart->winGetSize(&startSize.x, &startSize.y);
+
+			Int leftEnd = (backPos.x < startPos.x) ? (backPos.x + backSize.x) : (startPos.x + startSize.x);
+			Int rightStart = (backPos.x < startPos.x) ? startPos.x : backPos.x;
+			Int x = leftEnd + 8;
+			Int width = rightStart - x - 8;
+			if (width > 40)
+			{
+				WinInstanceData instData;
+				TextData textData;
+				instData.init();
+				memset(&textData, 0, sizeof(textData));
+				textData.centered = 1;
+
+				instData.m_id = staticLocalIPID;
+				instData.m_style = GWS_STATIC_TEXT | GWS_MOUSE_TRACK;
+				instData.m_decoratedNameString = "LanGameOptionsMenu.wnd:StaticLocalIP";
+
+				staticLocalIP = TheWindowManager->gogoGadgetStaticText(
+					gadgetParent,
+					WIN_STATUS_ENABLED,
+					x, backPos.y,
+					width, backSize.y,
+					&instData,
+					&textData,
+					textEntryMapDisplay ? textEntryMapDisplay->winGetFont() : nullptr,
+					FALSE);
+
+				if (staticLocalIP)
+				{
+					staticLocalIP->winSetEnabledTextColors(
+						GameMakeColor(254, 254, 254, 255),
+						GameMakeColor(0, 0, 0, 255));
+				}
+			}
+		}
+	}
+
 }
 
 void DeinitLanGameGadgets()
@@ -810,6 +869,7 @@ void DeinitLanGameGadgets()
 		windowMap->winSetUserData(nullptr);
 		windowMap = nullptr;
 	}
+	staticLocalIP = nullptr;
 	for (Int i = 0; i < MAX_SLOTS; i++)
 	{
 		comboBoxPlayer[i] = nullptr;
@@ -844,6 +904,17 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
 	EnableSlotListUpdates(FALSE);
 	InitLanGameGadgets();
 	EnableSlotListUpdates(TRUE);
+
+	if (staticLocalIP && TheLAN)
+	{
+		UnsignedInt localIP = TheLAN->GetLocalIP();
+		UnicodeString ipStr;
+		if (localIP != 0)
+		{
+			ipStr.format(L"IP: %d.%d.%d.%d", PRINTF_IP_AS_4_INTS(localIP));
+		}
+		GadgetStaticTextSetText(staticLocalIP, ipStr);
+	}
 	Int start = 0;
 
 	// Make sure the text fields are clear
@@ -861,16 +932,20 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
 		slot->setColor( pref.getPreferredColor() );
 		slot->setPlayerTemplate( pref.getPreferredFaction() );
 		slot->setNATBehavior(FirewallHelperClass::FIREWALL_TYPE_SIMPLE);
-		game->setMap( pref.getPreferredMap() );
+		AsciiString mapName = pref.getPreferredMap();
+		const MapMetaData *mapData = TheMapCache ? TheMapCache->findMap(mapName) : nullptr;
+		if (mapData != nullptr)
+		{
+			mapName = mapData->m_fileName;
+		}
+		game->setMap(mapName);
     game->setStartingCash( pref.getStartingCash() );
     game->setSuperweaponRestriction( pref.getSuperweaponRestricted() ? 1 : 0 );
-		// GeneralsX @bugfix felipebraz 06/11/2026 Use findMap to handle mixed/normalized path separators on macOS/Linux (Issue #372).
-		const MapMetaData *md = TheMapCache ? TheMapCache->findMap(pref.getPreferredMap()) : nullptr;
-		if (md != nullptr)
+		if (mapData != nullptr)
 		{
 			TheLAN->GetMyGame()->getSlot(0)->setMapAvailability(true);
-			TheLAN->GetMyGame()->setMapCRC( md->m_CRC );
-			TheLAN->GetMyGame()->setMapSize( md->m_filesize );
+			TheLAN->GetMyGame()->setMapCRC( mapData->m_CRC );
+			TheLAN->GetMyGame()->setMapSize( mapData->m_filesize );
 
 			TheLAN->GetMyGame()->adjustSlotsForMap(); // BGC- adjust the slots for the selected map.
 		}
@@ -1183,19 +1258,22 @@ WindowMsgHandledType LanGameOptionsMenuSystem( GameWindow *window, UnsignedInt m
 						  // Get
 						  Int pos = -1;
 						  GadgetComboBoxGetSelectedPos(comboBoxPlayer[i], &pos);
-						  if( pos != SLOT_PLAYER && pos >= 0)
+						  if( pos >= 0 )
 						  {
+							  const SlotState selectedState = (SlotState)(intptr_t)GadgetComboBoxGetItemData(comboBoxPlayer[i], pos);
+							  if( selectedState == SLOT_PLAYER )
+								  continue;
 							  if( myGame->getLANSlot(i)->getState() == SLOT_PLAYER )
 							  {
 								  UnicodeString name = myGame->getPlayerName(i);
-								  myGame->getLANSlot(i)->setState(SlotState(pos));
+								  myGame->getLANSlot(i)->setState(selectedState);
 								  myGame->resetAccepted();
 								  TheLAN->OnPlayerLeave(name);
 							  }
-							  else if( myGame->getLANSlot(i)->getState() != pos )
+							  else if( myGame->getLANSlot(i)->getState() != selectedState )
 							  {
 								  Bool wasAI = (myGame->getLANSlot(i)->isAI());
-								  myGame->getLANSlot(i)->setState(SlotState(pos));
+								  myGame->getLANSlot(i)->setState(selectedState);
 								  Bool isAI = (myGame->getLANSlot(i)->isAI());
 								  if (wasAI || isAI)
 									  myGame->resetAccepted();

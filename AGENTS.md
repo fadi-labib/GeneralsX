@@ -9,26 +9,27 @@ GeneralsX is a cross-platform port of Command & Conquer: Generals Zero Hour for 
 - `Core/GameEngineDevice/Source/`
 
 ## Platform Focus
-- **Active**: Linux (`linux64-deploy`), macOS (`macos-vulkan`)
-- **Future/Exploratory**: Windows (MinGW path, issue #29)
-- **Legacy**: VC6 + DirectX 8 + Miles (reference only)
+- **Active**: Windows 64-bit (`win64`), Linux (`linux64-deploy`), macOS (`macos-vulkan`), WebAssembly + WebGPU (`webgpu`, `GeneralsXZH` / `z_generals`)
+- **Future/Exploratory**: Windows MinGW (`mingw-w64-i686`, issue #29)
+- **Legacy**: VC6 + DirectX 8 + Miles (replaced by `win64`, reference only)
 
 ## Architecture
 | Layer   | Technology          | Replaces                     |
 |---------|---------------------|------------------------------|
-| Graphics| DXVK                | DirectX 8 (d3d8.dll)         |
-| Windowing| SDL3              | Win32 API                    |
-| Audio   | MiniAudio           | Miles Sound System           |
+| Graphics| DXVK (WebGPU on WASM) | DirectX 8 (d3d8.dll)       |
+| Windowing| SDL3               | Win32 API                    |
+| Audio   | MiniAudio (modular `Core/Drivers/Audio/`) | Miles Sound System |
 | Video   | FFmpeg              | Bink Video (intro/videos)    |
-| Platform| SDL3 + libc         | Win32 POSIX calls            |
+| Platform| SDL3 + libc / Emscripten | Win32 POSIX calls       |
 
 **CRITICAL**: Platform code must be isolated to `Core/GameEngineDevice/` and `Core/Libraries/Source/Platform/`. No native Win32/Cocoa/X11 calls in game logic.
+**Web/WASM Exception**: The Emscripten WebAssembly target (`webgpu` preset) is an explicit exception to "DXVK everywhere" and "everything in `Core/`": it translates DirectX 8 via `Core/GameEngineDevice/Source/WebGPUDevice/` (using browser WebGPU instead of DXVK/Vulkan) and hosts the browser Vite/TypeScript frontend + static server config under `web/`.
 
 ## Golden Rules
-1. **Single codebase** – Linux and macOS build from same source
+1. **Single codebase** – Linux, macOS, and WebAssembly/WebGPU build from same source
 2. **SDL3 everywhere** – No native platform calls in game code
-3. **DXVK everywhere** – DX8 → Vulkan translation on all platforms
-4. **MiniAudio backend** – Cross-platform audio stack. MiniAudio is the primary and stable audio backend for all platforms (Linux, macOS). OpenAL is legacy/deprecated and no longer maintained.
+3. **DXVK everywhere (desktop)** – DX8 → Vulkan translation on Linux/macOS (WebGPU via `WebGPUDevice` on Emscripten `webgpu` builds)
+4. **MiniAudio backend (modular `Core/Drivers/Audio/`)** – Cross-platform audio stack isolated behind `AudioManager`, `GeneralsX::Audio::IAudioStream`, and `AudioDriver` factory interfaces under `Core/Drivers/Audio/` (`Miniaudio`, `OpenAL`, `Null`). MiniAudio is the primary and stable audio backend for all platforms; OpenAL is legacy/deprecated. Game code must never include backend headers directly — see [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md).
 5. **64-bit native** – x86_64 only (32-bit via VC6 upstream)
 6. **Retail compatibility** – Original replays and mods must work
 7. **Determinism** – Rendering/audio changes must not affect gameplay logic
@@ -207,6 +208,7 @@ git merge thesuperhackers/main
 ## GitHub PR/Issue Formatting
 - Use `--body-file` with real Markdown file instead of `--body`
 - Avoid literal `\n` sequences; prefer actual newlines in multi-line strings
+- Do not write `#<number>` in commit messages, PR descriptions, or comments unless linking that exact GitHub issue/PR (GitHub cross-links it permanently); number local items as `F7` or `item 7` instead
 
 ## Git Commit Standards
 - **Conventional Commits**: Format must be `<type>(optional scope): <description>`. (e.g. `fix(audio): restart sound groups in reset`)
@@ -259,12 +261,13 @@ printf "%s" "$body" | rg '\\n' && echo "HAS_LITERAL_BACKSLASH_N=YES" || echo "HA
 ```
 
 ## Build Presets Reference
+- **win64** – MSVC x64, RelWithDebInfo, SDL3 + MiniAudio + FFmpeg + NGMP + embedded `d3d8to9` (Direct3D 9) (PRIMARY WINDOWS; **win64-debug** for Debug)
 - **linux64-deploy** – GCC/Clang x86_64, Release (PRIMARY LINUX)
 - **linux64-testing** – Debug variant
 - **macos-vulkan** – macOS ARM64, RelWithDebInfo (PRIMARY MACOS)
 - **mingw-w64-i686** – MinGW cross-compile (exploratory)
-- **vc6** – Visual Studio 6, 32-bit (legacy)
-- **win32** – MSVC 2022, experimental
+- **vc6** – Visual Studio 6, 32-bit (legacy, replaced by `win64`)
+- **win32** – MSVC 2022 32-bit (superseded by `win64`)
 
 ## Directories
 - `GeneralsMD/`: Zero Hour.
@@ -293,5 +296,6 @@ The `**` at applyTo means all files, you MUST load it everytime.
 | [.github/instructions/docs.instructions.md](.github/instructions/docs.instructions.md) | `**/*.md` | Documentation structure and workflow |
 | [.github/instructions/scripts.instructions.md](.github/instructions/scripts.instructions.md) | `scripts/**` | Script organization and naming |
 | [.github/instructions/ngmp.instructions.md](.github/instructions/ngmp.instructions.md) | `**/GeneralsOnline/**,**/NextGenMP/**` | NGMP cross-platform multiplayer integration guidelines |
+| [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md) | `Core/Drivers/Audio/**,Core/GameEngine/Include/Common/GameAudio.h,Core/GameEngineDevice/Source/VideoDevice/FFmpeg/FFmpegVideoPlayer.cpp` | Modular audio driver interfaces, isolation, and factory rules |
 
 Update this table when instruction files are added, removed, or renamed.

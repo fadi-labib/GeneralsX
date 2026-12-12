@@ -852,6 +852,11 @@ void Player::initFromDict(const Dict* d)
 		}
 		if (m_ai) {
 			m_ai->setAIDifficulty(difficulty);
+			Bool maverickExists = false;
+			Bool isMaverick = d->getBool(TheKey_skirmishMaverickAI, &maverickExists);
+			if (maverickExists && isMaverick) {
+				m_ai->setMaverickAI(true);
+			}
 		}
 
 		if (!found) {
@@ -1113,16 +1118,29 @@ Bool Player::isSkirmishAIPlayer()
 	return m_ai ? m_ai->isSkirmishAI() : false;
 }
 
+Bool Player::isMaverickAIPlayer() const
+{
+	return m_ai ? m_ai->isMaverickAI() : false;
+}
+
+// GeneralsX @feature fbraz3 12/05/2026 Enable or disable Maverick AI on this player's AI controller
+void Player::setMaverickAIPlayer(Bool isMaverick)
+{
+	if (m_ai)
+		m_ai->setMaverickAI(isMaverick);
+}
+
 
 //----------------------------------------------------------------------------------------------------------
 /**
  * Find a good spot to fire a superweapon.
  */
-void Player::computeSuperweaponTarget(const SpecialPowerTemplate *power, Coord3D *retPos, Int playerNdx, Real weaponRadius)
+Bool Player::computeSuperweaponTarget(const SpecialPowerTemplate *power, Coord3D *retPos, Int playerNdx, Real weaponRadius)
 {
 	if (m_ai) {
-		m_ai->computeSuperweaponTarget(power, retPos, playerNdx, weaponRadius);
+		return m_ai->computeSuperweaponTarget(power, retPos, playerNdx, weaponRadius);
 	}
+	return FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1616,19 +1634,61 @@ void Player::onStructureConstructionComplete( Object *builder, Object *structure
 
 	// This object may require us to play some EVA sounds.
 	Player *localPlayer = ThePlayerList->getLocalPlayer();
-	if (localPlayer == structure->getControllingPlayer() || localPlayer->getRelationship(structure->getTeam()) != ENEMIES)
-		return;
 
-	// We need to play some EVA sounds.
-	if (structure->hasSpecialPower(SPECIAL_PARTICLE_UPLINK_CANNON))
-		TheEva->setShouldPlay(EVA_SuperweaponDetected_ParticleCannon);
+	if( structure->hasSpecialPower( SPECIAL_PARTICLE_UPLINK_CANNON ) ||
+			structure->hasSpecialPower( SUPW_SPECIAL_PARTICLE_UPLINK_CANNON ) ||
+			structure->hasSpecialPower( LAZR_SPECIAL_PARTICLE_UPLINK_CANNON ) )
+  {
+    if ( localPlayer == structure->getControllingPlayer() )
+    {
+		  TheEva->setShouldPlay(EVA_SuperweaponDetected_Own_ParticleCannon);
+    }
+    else if ( localPlayer->getRelationship(structure->getTeam()) != ENEMIES )
+    {
+      // Note: treating NEUTRAL as ally. Is this correct?
+      TheEva->setShouldPlay(EVA_SuperweaponDetected_Ally_ParticleCannon);
+    }
+    else
+    {
+      TheEva->setShouldPlay(EVA_SuperweaponDetected_Enemy_ParticleCannon);
+    }
+  }
 
-	if (structure->hasSpecialPower(SPECIAL_NEUTRON_MISSILE))
-		TheEva->setShouldPlay(EVA_SuperweaponDetected_Nuke);
+	if( structure->hasSpecialPower( SPECIAL_NEUTRON_MISSILE ) ||
+			structure->hasSpecialPower( NUKE_SPECIAL_NEUTRON_MISSILE ) ||
+			structure->hasSpecialPower( SUPW_SPECIAL_NEUTRON_MISSILE ) )
+  {
+    if ( localPlayer == structure->getControllingPlayer() )
+    {
+      TheEva->setShouldPlay(EVA_SuperweaponDetected_Own_Nuke);
+    }
+    else if ( localPlayer->getRelationship(structure->getTeam()) != ENEMIES )
+    {
+      // Note: treating NEUTRAL as ally. Is this correct?
+      TheEva->setShouldPlay(EVA_SuperweaponDetected_Ally_Nuke);
+    }
+    else
+    {
+      TheEva->setShouldPlay(EVA_SuperweaponDetected_Enemy_Nuke);
+    }
+  }
 
 	if (structure->hasSpecialPower(SPECIAL_SCUD_STORM))
-		TheEva->setShouldPlay(EVA_SuperweaponDetected_ScudStorm);
-
+  {
+    if ( localPlayer == structure->getControllingPlayer() )
+    {
+      TheEva->setShouldPlay(EVA_SuperweaponDetected_Own_ScudStorm);
+    }
+    else if ( localPlayer->getRelationship(structure->getTeam()) != ENEMIES )
+    {
+      // Note: treating NEUTRAL as ally. Is this correct?
+      TheEva->setShouldPlay(EVA_SuperweaponDetected_Ally_ScudStorm);
+    }
+    else
+    {
+      TheEva->setShouldPlay(EVA_SuperweaponDetected_Enemy_ScudStorm);
+    }
+  }
 }
 
 //=============================================================================

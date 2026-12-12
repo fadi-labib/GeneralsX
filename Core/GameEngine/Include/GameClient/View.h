@@ -80,6 +80,8 @@ public:
 	enum
 	{
 		ZoomHeightPerSecond = 10,
+		// GeneralsX @feature grege117 20/11/2026 Default number of wheel notches for the full zoom range.
+		WheelZoomStepCount = 6,
 	};
 
 	/// Add an impulse force to shake the camera
@@ -133,6 +135,12 @@ public:
 	virtual Int getWidth() { return m_width; }
 	virtual void setHeight( Int height ) { m_height = height; }
 	virtual Int getHeight() { return m_height; }
+
+	// GeneralsX @feature ClaudeCode 22/11/2026 Height the camera frames the scene for. Normally the view height. When the
+	// view is drawn taller than that (the world is visible beside and behind the centred control bar on
+	// ultrawide displays), the extra rows extend the picture downwards without moving what the camera centres on.
+	virtual void setFramingHeight( Int height ) { m_framingHeight = height; }
+	Int getFramingHeight() const { return m_framingHeight > 0 ? m_framingHeight : m_height; }
 	virtual void setOrigin( Int x, Int y) { m_originX=x; m_originY=y;}				///< Sets location of top-left view corner on display
 	virtual void getOrigin( Int *x, Int *y) { *x=m_originX; *y=m_originY;}			///< Return location of top-left view corner on display
 
@@ -207,6 +215,9 @@ public:
 	virtual Real getZoom() { return m_zoom; }
 	virtual void setZoom(Real z) { m_zoom = z; }
 	virtual Real getHeightAboveGround() { return m_heightAboveGround; }
+	// GeneralsX @feature grege117 20/11/2026 Expose the active camera zoom limits for range-scaled input.
+	virtual Real getMaxHeightAboveGround() const { return m_maxHeightAboveGround; } ///< Maximum camera height above ground
+	virtual Real getMinHeightAboveGround() const { return m_minHeightAboveGround; } ///< Minimum camera height above ground
 	virtual void setHeightAboveGround(Real z);
 	virtual void zoom( Real height ); ///< Zoom in/out, closer to the ground, limit to min, or farther away from the ground, limit to max
 	virtual void setZoomToMax();
@@ -326,6 +337,7 @@ protected:
 
 	Coord3D m_pos;																							///< Pivot of the camera, in world coordinates
 	Int m_width, m_height;																			///< Dimensions of the view
+	Int m_framingHeight;																				///< Height the camera frames the scene for, 0 if it is the view height
 	Int m_originX, m_originY;																		///< Location of top/left view corner
 
 	Real m_angle;																								///< Angle at which view has been rotated about the Z axis. Expected normalized

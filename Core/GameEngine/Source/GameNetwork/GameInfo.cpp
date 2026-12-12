@@ -44,7 +44,7 @@
 #include "GameNetwork/LANAPI.h"						// for testing packet size
 #include "GameNetwork/LANAPICallbacks.h"	// for testing packet size
 #include "WWLib/strtok_r.h"
-#include "WWLib/utf8.h"
+#include "ICU/utf8.h"
 #include "Lib/PathUtil.h"
 
 
@@ -203,17 +203,19 @@ void GameSlot::setMapAvailability( Bool hasMap )
 
 void GameSlot::setState( SlotState state, UnicodeString name, UnsignedInt IP )
 {
-	if (!(isAI() &&  (state == SLOT_EASY_AI || state == SLOT_MED_AI || state == SLOT_BRUTAL_AI)))
+	if (!(isAI() &&  (state == SLOT_EASY_AI || state == SLOT_MED_AI || state == SLOT_BRUTAL_AI || state == SLOT_MAVERICK_AI)))
 	{
 		m_color = -1;
 		m_startPos = -1;
 		m_playerTemplate = -1;
 		m_teamNumber = -1;
 
+#if defined(SAGE_USE_GAMESPY)
 		if (state == SLOT_OPEN && TheGameSpyGame && TheGameSpyGame->getConstSlot(0) == this)
 		{
 			DEBUG_CRASH(("Game Is Hosed!"));
 		}
+#endif
 	}
 	if (state == SLOT_PLAYER)
 	{
@@ -240,6 +242,9 @@ void GameSlot::setState( SlotState state, UnicodeString name, UnsignedInt IP )
 		case SLOT_BRUTAL_AI:
 			m_name = TheGameText->fetch("GUI:HardAI");
 			break;
+		case SLOT_MAVERICK_AI:
+			m_name = UnicodeString(L"Maverick Army");
+			break;
 		case SLOT_CLOSED:
 		default:
 			m_name = TheGameText->fetch("GUI:Closed");
@@ -258,12 +263,12 @@ Bool GameSlot::isHuman() const
 
 Bool GameSlot::isOccupied() const
 {
-	return m_state == SLOT_PLAYER || m_state == SLOT_EASY_AI || m_state == SLOT_MED_AI || m_state == SLOT_BRUTAL_AI;
+	return m_state == SLOT_PLAYER || m_state == SLOT_EASY_AI || m_state == SLOT_MED_AI || m_state == SLOT_BRUTAL_AI || m_state == SLOT_MAVERICK_AI;
 }
 
 Bool GameSlot::isAI() const
 {
-	return m_state == SLOT_EASY_AI || m_state == SLOT_MED_AI || m_state == SLOT_BRUTAL_AI;
+	return m_state == SLOT_EASY_AI || m_state == SLOT_MED_AI || m_state == SLOT_BRUTAL_AI || m_state == SLOT_MAVERICK_AI;
 }
 
 Bool GameSlot::isPlayer( AsciiString userName ) const
@@ -314,7 +319,7 @@ void GameInfo::init()
 
 void GameInfo::reset()
 {
-	m_crcInterval = NET_CRC_INTERVAL;
+	setCRCInterval(NET_CRC_INTERVAL);
 	m_inGame = false;
 	m_inProgress = false;
 	m_gameID = 0;
@@ -1035,6 +1040,8 @@ static AsciiString buildGameInfoAsciiString(const GameInfo& game, const AsciiStr
 				c = 'E';
 			else if (slot->getState() == SLOT_MED_AI)
 				c = 'M';
+			else if (slot->getState() == SLOT_MAVERICK_AI)
+				c = 'X';
 			else
 				c = 'H';
 			str.format("C%c,%d,%d,%d,%d:", c,
@@ -1164,7 +1171,7 @@ static Int grabHexInt(const char *s)
 	Int b = strtol(tmp, nullptr, 16);
 	return b;
 }
-Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
+Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options, Int simulationRate)
 {
 	// Parse game options
 	char *buf = strdup(options.str());
@@ -1529,6 +1536,11 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
 									//DEBUG_LOG(("ParseAsciiStringToGameInfo - Brutal AI"));
 								}
 								break;
+								case 'X':
+								{
+									newSlot[i].setState(SLOT_MAVERICK_AI);
+								}
+								break;
 								default:
 								{
 									optionsOk = false;
@@ -1715,7 +1727,8 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
 		game->setMapSize(mapSize);
 		game->setMapContentsMask(mapContentsMask);
 		game->setSeed(seed);
-		game->setCRCInterval(crc);
+		// GeneralsX @feature Captain97r 05/12/2026 Bound replay checkpoints using the recorded clock even during a menu preview.
+		game->setCRCInterval(crc, GameInfo::retailCRCInterval * (simulationRate / BaseFps));
 		game->setUseStats(useStats);
 		game->setSuperweaponRestriction(restriction);
 		game->setStartingCash(startingCash);

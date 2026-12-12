@@ -29,6 +29,8 @@
 
 #pragma once
 
+#include "Common/SimulationValue.h"
+
 #include "Common/GameCommon.h"	// ensure we get DUMP_PERF_STATS, or not
 #include "Common/AsciiString.h"
 #include "Common/GameType.h"
@@ -148,6 +150,12 @@ public:
 	Int m_terrainLODTargetTimeMS;
 	Bool m_useAlternateMouse;
 	Bool m_useRightMouseScrollWithAlternateMouse; // TheSuperHackers @feature User option for RMB scroll in Alternate Mouse mode.
+	// GeneralsX @feature fbraz3 20/11/2026 Enable Command+Left-Click-Drag map panning on macOS
+	Bool m_useCommandDragScroll;
+	// GeneralsX @feature ClaudeCode 22/11/2026 Hor+ camera projection for displays wider than 16:9 (client only, never part of the simulation)
+	Bool m_ultrawideHorPlus;						///< Keep the 16:9 vertical fov on wider displays and widen the horizontal fov instead
+	Bool m_ultrawideUI;									///< Lay out menus and the HUD in a centred 16:9 rect on wider displays instead of stretching them
+	Real m_ultrawideMaxHorizontalFOV;		///< Upper limit in degrees for the widened horizontal fov; the rest is covered by camera height
 	Bool m_clientRetaliationModeEnabled;
 	Bool m_doubleClickAttackMove;
 	Bool m_rightMouseAlwaysScrolls;
@@ -244,9 +252,9 @@ public:
 	Real m_unitReallyDamagedThresh;
 	Real m_groundStiffness;
 	Real m_structureStiffness;
-	Real m_gravity;	// acceleration due to gravity, in dist/frame^2
+	SimulationAccelerationValue<Real> m_gravity;	// acceleration due to gravity, in dist/frame^2
 	Real m_stealthFriendlyOpacity;
-	UnsignedInt m_defaultOcclusionDelay;	///<time to delay building occlusion after object is created.
+	SimulationFrameValue<UnsignedInt> m_defaultOcclusionDelay;	///<time to delay building occlusion after object is created.
 
 	Bool m_preloadAssets;
 	Bool m_preloadEverything;			///< Preload everything, everywhere (for debugging only)
@@ -261,7 +269,7 @@ public:
 	Real m_ammoPipScaleFactor;
 	Real m_containerPipScaleFactor;
 
-	UnsignedInt m_historicDamageLimit;
+	SimulationFrameValue<UnsignedInt> m_historicDamageLimit;
 
 	//Settings for terrain tracks left by vehicles with treads or wheels
 	Int m_maxTerrainTracks; ///<maximum number of objects allowed to generate tracks.
@@ -420,6 +428,8 @@ public:
 	Real m_keyboardScrollFactor;			///< Factor applied to game scrolling speed via keyboard scrolling
 	// GeneralsX @feature Gabriel Petry 30/09/2026 Add configurable mouse scrolling speed.
 	Real m_mouseScrollFactor;				///< Factor applied to game scrolling speed via mouse scrolling
+	// GeneralsX @feature grege117 18/11/2026 Configurable wheel zoom step count.
+	Int m_wheelZoomStepCount;				///< Mouse wheel notches needed to traverse the full zoom range
 	Real m_keyboardDefaultScrollFactor;			///< Factor applied to game scrolling speed via keyboard scrolling
 	Bool m_drawScrollAnchor;					///< Set that the scroll anchor should be enabled
 	Bool m_moveScrollAnchor;					///< set that the scroll anchor should move
@@ -490,7 +500,7 @@ public:
 
 	Real m_sellPercentage;						///< when objects are sold, you get this much of the cost it would take to build it back
 	Real m_baseRegenHealthPercentPerSecond;	///< auto healing for bases
-	UnsignedInt m_baseRegenDelay;			///< delay in frames we must be damage free before we can auto heal
+	SimulationFrameValue<UnsignedInt> m_baseRegenDelay;			///< delay in frames we must be damage free before we can auto heal
 
 #ifdef ALLOW_SURRENDER
 	Real m_prisonBountyMultiplier;		///< the cost of the unit is multiplied by this and given to the player when prisoners are returned to the a prison with KINDOF_COLLECTS_PRISON_BOUNTY
@@ -520,7 +530,7 @@ public:
 	Int m_powerBarYellowRange;						///< Red if consumption exceeds production, yellow if consumption this close but under, green if further under
 	Real m_displayGamma;									///<display gamma that's adjusted with "brightness" control on options screen.
 
-	UnsignedInt m_unlookPersistDuration;	///< How long after unlook until the sighting info executes the undo
+	SimulationFrameValue<UnsignedInt> m_unlookPersistDuration;	///< How long after unlook until the sighting info executes the undo
 
 	Bool m_shouldUpdateTGAToDDS;					///< Should we attempt to update old TGAs to DDS stuff on loadup?
 

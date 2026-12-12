@@ -165,7 +165,7 @@ set(GAMEENGINE_SRC
 #    Include/GameClient/DrawableInfo.h
     Include/GameClient/DrawGroupInfo.h
     Include/GameClient/EstablishConnectionsMenu.h
-#    Include/GameClient/Eva.h
+    Include/GameClient/Eva.h
     Include/GameClient/ExtendedMessageBox.h
 #    Include/GameClient/FontDesc.h
     Include/GameClient/FXList.h
@@ -562,14 +562,13 @@ set(GAMEENGINE_SRC
     Include/GameNetwork/NetPacket.h
     Include/GameNetwork/NetPacketStructs.h
     Include/GameNetwork/NetworkDefs.h
+    Include/GameNetwork/LobbyTooltips.h
     Include/GameNetwork/NetworkInterface.h
     Include/GameNetwork/networkutil.h
     Include/GameNetwork/RankPointValue.h
     Include/GameNetwork/Transport.h
     Include/GameNetwork/udp.h
     Include/GameNetwork/User.h
-    Include/GameNetwork/WOLBrowser/FEBDispatch.h
-    Include/GameNetwork/WOLBrowser/WebBrowser.h
     Include/Precompiled/PreRTS.h
     Source/Common/AddonCompat.cpp
     Source/Common/Audio/AudioEventRTS.cpp
@@ -624,7 +623,6 @@ set(GAMEENGINE_SRC
     Source/Common/INI/INIVideo.cpp
     Source/Common/INI/INIWater.cpp
     Source/Common/INI/INIWeapon.cpp
-    Source/Common/INI/INIWebpageURL.cpp
     Source/Common/Language.cpp
     Source/Common/MessageStream.cpp
     Source/Common/MiniLog.cpp
@@ -722,7 +720,7 @@ set(GAMEENGINE_SRC
     Source/GameClient/Drawable/Update/BeaconClientUpdate.cpp
     Source/GameClient/Drawable/Update/SwayClientUpdate.cpp
     Source/GameClient/DrawGroupInfo.cpp
-#    Source/GameClient/Eva.cpp
+    Source/GameClient/Eva.cpp
     Source/GameClient/FXList.cpp
 #    Source/GameClient/GameClient.cpp
     Source/GameClient/GameClientDispatch.cpp
@@ -813,6 +811,7 @@ set(GAMEENGINE_SRC
 #    Source/GameClient/GUI/GUICallbacks/Menus/WOLStatusMenu.cpp
 #    Source/GameClient/GUI/GUICallbacks/Menus/WOLWelcomeMenu.cpp
     Source/GameClient/GUI/GUICallbacks/MessageBox.cpp
+    Source/GameClient/GUI/GUICallbacks/MOTD.cpp
     Source/GameClient/GUI/GUICallbacks/ReplayControls.cpp
     Source/GameClient/GUI/GUICallbacks/SaveLoadFeedback.cpp
     Source/GameClient/GUI/HeaderTemplate.cpp
@@ -1172,12 +1171,21 @@ set(GAMEENGINE_SRC
     Source/GameNetwork/Network.cpp
     Source/GameNetwork/NetworkUtil.cpp
     Source/GameNetwork/Transport.cpp
+    Source/GameNetwork/LobbyTooltips.cpp
     Source/GameNetwork/udp.cpp
     Source/GameNetwork/WebUDP.cpp
     Source/GameNetwork/User.cpp
-    Source/GameNetwork/WOLBrowser/WebBrowser.cpp
     Source/Precompiled/PreRTS.cpp
 )
+
+if(NOT SAGE_USE_GAMESPY AND NOT SAGE_USE_NGMP)
+    list(FILTER GAMEENGINE_SRC EXCLUDE REGEX "GameNetwork/GameSpy")
+    list(REMOVE_ITEM GAMEENGINE_SRC
+        Source/GameNetwork/FirewallHelper.cpp
+        Source/GameNetwork/NAT.cpp
+    )
+    list(APPEND GAMEENGINE_SRC Source/GameNetwork/GameSpy/Thread/ThreadUtils.cpp)
+endif()
 
 
 add_library(corei_gameengine_private INTERFACE)
@@ -1207,21 +1215,16 @@ target_include_directories(corei_gameengine_public INTERFACE
 
 target_link_libraries(corei_gameengine_public INTERFACE
     core_compression
-    core_browserdispatch
     core_minidumper
     #core_wwvegas
     corei_platform
+    corei_audio_driver_public
+    deps_icu
     d3d8lib
     deps_dbghelp
-    gamespy::gamespy
+    $<$<BOOL:${SAGE_USE_GAMESPY}>:gamespy::gamespy>
     stlport
 )
-
-# ReactOS ATL for MinGW-w64 only (MSVC uses native ATL)
-if(MINGW)
-    target_link_libraries(corei_gameengine_public INTERFACE reactos_atl)
-endif()
-
 # GeneralsX @feature BenderAI 21/04/2026 UpdateChecker shared implementation (SAGE_UPDATE_CHECK builds only)
 # Compiled into both g_gameengine and z_gameengine via INTERFACE source propagation.
 # SDL3::SDL3 is added as a public dependency so that MainMenu.cpp (which calls SDL_OpenURL)

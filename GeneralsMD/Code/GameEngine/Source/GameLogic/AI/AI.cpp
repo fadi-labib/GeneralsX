@@ -26,6 +26,7 @@
 // The Artificial Intelligence system
 // Author: Michael S. Booth, November 2000
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/SimulationValueXfer.h"
 
 #include "Common/CRCDebug.h"
 #include "Common/GameState.h"
@@ -960,7 +961,7 @@ void TAiData::crc( Xfer *xfer )
 	xfer->xferReal( &m_teamSeconds );
 	xfer->xferInt( &m_resourcesWealthy );
 	xfer->xferInt( &m_resourcesPoor );
-	xfer->xferUnsignedInt( &m_forceIdleFramesCount );
+	xferSimulationValue(xfer, m_forceIdleFramesCount);
 	xfer->xferReal( &m_structuresWealthyMod );
 	xfer->xferReal( &m_teamWealthyMod );
 	xfer->xferReal( &m_structuresPoorMod );
@@ -970,9 +971,9 @@ void TAiData::crc( Xfer *xfer )
 	xfer->xferReal( &m_guardOuterModifierAI );
 	xfer->xferReal( &m_guardInnerModifierHuman );
 	xfer->xferReal( &m_guardOuterModifierHuman );
-	xfer->xferUnsignedInt( &m_guardChaseUnitFrames );
-	xfer->xferUnsignedInt( &m_guardEnemyScanRate );
-	xfer->xferUnsignedInt( &m_guardEnemyReturnScanRate );
+	xferSimulationValue(xfer, m_guardChaseUnitFrames);
+	xferSimulationValue(xfer, m_guardEnemyScanRate);
+	xferSimulationValue(xfer, m_guardEnemyReturnScanRate);
 	xfer->xferReal( &m_alertRangeModifier );
 	xfer->xferReal( &m_aggressiveRangeModifier );
 	xfer->xferReal( &m_attackPriorityDistanceModifier );
@@ -1045,6 +1046,46 @@ void AI::xfer( Xfer *xfer )
 void AI::loadPostProcess()
 {
 
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @feature fbraz3 25/11/2026 Cooperative target selection cost helper for Maverick Army AI (from CnCGeneralsZH-Reforged)
+Real aiEnemyCost( Real distSqr, Bool crippled, Bool alreadyTargetedByAnotherAI,
+									Bool isAttackingMe, Bool joinAllysTarget )
+{
+	Real cost = distSqr;
+
+	if( crippled )
+		cost *= 0.4f;
+
+	if( alreadyTargetedByAnotherAI )
+		cost += joinAllysTarget ? -(250.0f * 250.0f) : (500.0f * 500.0f);
+	if( isAttackingMe )
+		cost -= 25.0f * 25.0f;
+
+	return (cost < 0.0f) ? 0.0f : cost;
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @feature fbraz3 27/11/2026 Fair scouting helpers for Maverick Army AI (from CnCGeneralsZH-Reforged)
+Real aiScoutScore( UnsignedInt now, UnsignedInt lastSeenFrame, Real distance, UnsignedInt freshFrames )
+{
+	const UnsignedInt age = now - lastSeenFrame;
+	if( lastSeenFrame != 0 && age < freshFrames )
+		return 0.0f;
+	if( distance < 1.0f )
+		distance = 1.0f;
+	return WWMath::Div_Safe( (Real)age, distance, 0.0f );
+}
+
+//-------------------------------------------------------------------------------------------------
+Real aiStartOccupiedOdds( Int unlocatedEnemies, Int uncheckedPositions )
+{
+	if( unlocatedEnemies <= 0 || uncheckedPositions <= 0 )
+		return 0.0f;
+	if( unlocatedEnemies >= uncheckedPositions )
+		return 1.0f;
+	return WWMath::Div_Safe( (Real)unlocatedEnemies, (Real)uncheckedPositions, 0.0f );
 }
 
 

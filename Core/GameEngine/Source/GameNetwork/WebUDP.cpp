@@ -61,6 +61,19 @@
 static Int gxNextUdpHandle = 1;
 
 //-------------------------------------------------------------------------
+// GeneralsX @build dx8wasm - udp.h declares GetWebLanVirtualIP() on Emscripten for upstream's
+// browser port (#426), whose StdLANInterface reports it as this host's only LAN address. Upstream
+// defines it in udp.cpp on top of its WebGPU-port bridge, which this build compiles out, so it is
+// provided here from the gxNet mesh: the room's virtual IP (10.77.x.y, host order), 0 before a
+// room is hosted or joined -- the same value LANAPI::SetLocalIP prefers on the web.
+UnsignedInt GetWebLanVirtualIP()
+{
+	return (UnsignedInt)MAIN_THREAD_EM_ASM_INT({
+		return (typeof gxNet !== 'undefined') ? (gxNet.myVip >>> 0) : 0;
+	});
+}
+
+//-------------------------------------------------------------------------
 
 UDP::UDP()
 {
