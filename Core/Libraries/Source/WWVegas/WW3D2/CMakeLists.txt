@@ -287,7 +287,11 @@ target_link_libraries(corei_ww3d2 INTERFACE
     core_wwlib
     core_wwmath
     corei_platform
-    $<$<PLATFORM_ID:Linux,Darwin,Emscripten>:Freetype::Freetype>
+    # GeneralsX @build dx8wasm - Emscripten gets FreeType from the -sUSE_FREETYPE port flags
+    # (cmake/emscripten.cmake); there is no Freetype::Freetype target there unless upstream's
+    # WebGPU port found one.
+    $<$<PLATFORM_ID:Linux,Darwin>:Freetype::Freetype>
+    $<$<AND:$<PLATFORM_ID:Emscripten>,$<TARGET_EXISTS:Freetype::Freetype>>:Freetype::Freetype>
     $<$<PLATFORM_ID:Linux>:Fontconfig::Fontconfig>
     $<$<PLATFORM_ID:Darwin>:Fontconfig::Fontconfig>
     $<$<PLATFORM_ID:Darwin>:Iconv::Iconv>
