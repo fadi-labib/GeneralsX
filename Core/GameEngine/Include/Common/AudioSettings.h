@@ -44,7 +44,14 @@ struct AudioSettings
 #elif RTS_ZEROHOUR
 		, m_defaultMoneyTransactionVolume(0.0f) // Uses zero volume by default because originally the money sounds did not work in Zero Hour
 #endif
+#ifdef __EMSCRIPTEN__
+		// GeneralsX @tweak dx8wasm - keep playing when the tab loses focus by default: browser builds before
+		// the upstream merge never muted on focus loss, and a tab that goes silent when you click the address
+		// bar or DevTools reads as a bug. A saved PlayAudioInBackground = no is still honoured.
+		, m_playAudioInBackground(true)
+#else
 		, m_playAudioInBackground(false)
+#endif
 	{
 	}
 

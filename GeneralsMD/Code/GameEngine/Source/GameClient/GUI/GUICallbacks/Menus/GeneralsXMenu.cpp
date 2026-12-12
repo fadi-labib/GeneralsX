@@ -24,6 +24,8 @@
 #include "PreRTS.h"
 
 #include "AudioDriver/AudioDriver.h"
+#include "Common/AudioSettings.h"
+#include "Common/GameAudio.h"
 #include "Common/GlobalData.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/OptionPreferences.h"
@@ -98,6 +100,8 @@ static NameKeyType checkUltrawideHorPlusID = NAMEKEY_INVALID;
 static NameKeyType sliderUltrawideMaxFOVID = NAMEKEY_INVALID;
 static NameKeyType checkUltrawideUIID = NAMEKEY_INVALID;
 static NameKeyType comboAudioDriverID = NAMEKEY_INVALID;
+// GeneralsX @feature dx8wasm - Play Audio in Background toggle (upstream's PlayAudioInBackground option had no UI)
+static NameKeyType checkPlayAudioInBackgroundID = NAMEKEY_INVALID;
 
 static NameKeyType buttonDefaultsID = NAMEKEY_INVALID;
 static NameKeyType buttonAcceptID = NAMEKEY_INVALID;
@@ -114,6 +118,7 @@ static GameWindow *sliderUltrawideMaxFOV = nullptr;
 static GameWindow *checkUltrawideUI = nullptr;
 static GameWindow *comboAudioDriver = nullptr;
 static GameWindow *labelAudioDriverActive = nullptr;
+static GameWindow *checkPlayAudioInBackground = nullptr;
 static GameWindow *labelControlsEmpty = nullptr;
 
 static GameWindow *buttonDefaults = nullptr;
@@ -450,6 +455,15 @@ static void saveOptions()
 		}
 	}
 
+	// Same key and values the options menu writes; it applies at once, the next focus loss reads it.
+	if (checkPlayAudioInBackground)
+	{
+		Bool val = GadgetCheckBoxIsChecked(checkPlayAudioInBackground);
+		(*pref)["PlayAudioInBackground"] = val ? "yes" : "no";
+		if (TheAudio)
+			TheAudio->friend_getAudioSettings()->m_playAudioInBackground = val;
+	}
+
 	pref->write();
 }
 
@@ -488,6 +502,10 @@ static void setDefaults()
 
 	if (comboAudioDriver)
 		GadgetComboBoxSetSelectedPos(comboAudioDriver, 0);
+
+	// The platform default (on in the browser, off natively) comes from AudioSettings.
+	if (checkPlayAudioInBackground)
+		GadgetCheckBoxSetChecked(checkPlayAudioInBackground, AudioSettings().m_playAudioInBackground);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -524,6 +542,7 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	sliderUltrawideMaxFOVID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:SliderUltrawideMaxFOV");
 	checkUltrawideUIID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckUltrawideUI");
 	comboAudioDriverID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ComboAudioDriver");
+	checkPlayAudioInBackgroundID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckPlayAudioInBackground");
 
 	buttonDefaultsID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonDefaults");
 	buttonAcceptID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonAccept");
@@ -540,6 +559,7 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	checkUltrawideUI = TheWindowManager->winGetWindowFromId(nullptr, checkUltrawideUIID);
 	comboAudioDriver = TheWindowManager->winGetWindowFromId(nullptr, comboAudioDriverID);
 	labelAudioDriverActive = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:LabelAudioDriverActive"));
+	checkPlayAudioInBackground = TheWindowManager->winGetWindowFromId(nullptr, checkPlayAudioInBackgroundID);
 	labelControlsEmpty = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:LabelControlsEmpty"));
 
 	buttonDefaults = TheWindowManager->winGetWindowFromId(nullptr, buttonDefaultsID);
@@ -628,6 +648,9 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 
 	populateAudioDriverCombo();
 
+	if (checkPlayAudioInBackground)
+		GadgetCheckBoxSetChecked(checkPlayAudioInBackground, pref->getPlayAudioInBackground());
+
 	// Localized texts
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelTitle", "GUI:GeneralsXTitle");
 	setButtonTextSafe("GeneralsXMenu.wnd:ButtonTabCamera", "GUI:GeneralsXTabCamera");
@@ -649,6 +672,7 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelAudioDriver", "GUI:AudioDriverLabel");
 	updateAudioDriverActiveLabel();
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelAudioDriverNote", "GUI:AudioDriverRestartNote");
+	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckPlayAudioInBackground", "GUI:PlayAudioInBackground");
 
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelControlsTitle", "GUI:ControlsOptions");
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckCommandDragScroll", "GUI:CommandDragScroll");
@@ -703,6 +727,7 @@ void GeneralsXMenuShutdown(WindowLayout *layout, void *userData)
 	checkUltrawideUI = nullptr;
 	comboAudioDriver = nullptr;
 	labelAudioDriverActive = nullptr;
+	checkPlayAudioInBackground = nullptr;
 	labelControlsEmpty = nullptr;
 
 	buttonDefaults = nullptr;

@@ -1651,6 +1651,15 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 			return s_audioDriverNote;
 		}
 
+		// GeneralsX @feature dx8wasm - label for the Play Audio in Background option of the GeneralsX menu
+		if ( stricmp(label, "GUI:PlayAudioInBackground") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_playAudioInBackground(L"Play Audio in Background (Keep Sound When the Window Loses Focus)");
+			return s_playAudioInBackground;
+		}
+
 		if ( stricmp(label, "GUI:ControlsOptions") == 0 )
 		{
 			if ( exists )
