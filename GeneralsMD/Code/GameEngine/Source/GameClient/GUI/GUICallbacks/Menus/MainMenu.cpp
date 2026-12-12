@@ -1273,9 +1273,15 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
 			const Int slot = ldY - mpY;
 			if (slot > 0)
 			{
-				GameWindow *shift[3] = { buttonOptions, buttonCredits, buttonExit };
-				for (Int i = 0; i < 3; ++i)
+				// The GeneralsX button sits in this column too: since upstream #435 MainMenuInit injects
+				// it in Credits' slot and moves Credits and Exit one slot down, so it must move with
+				// them or Credits lands on top of it.
+				GameWindow *buttonGX = TheWindowManager->winGetWindowFromId(parentMainMenu, generalsxID);
+				GameWindow *shift[4] = { buttonOptions, buttonGX, buttonCredits, buttonExit };
+				for (Int i = 0; i < 4; ++i)
 				{
+					if (shift[i] == nullptr)
+						continue;
 					Int x, y;
 					shift[i]->winGetPosition(&x, &y);
 					shift[i]->winSetPosition(x, y - slot);
