@@ -1,3 +1,19 @@
+<!-- FORK NOTE (not part of upstream's README; the only block this fork adds above it) -->
+> **This is a fork, not upstream.** It is [fadi-labib/GeneralsX](https://github.com/fadi-labib/GeneralsX), the
+> engine fork behind [GeneralsX for Web](https://github.com/fadi-labib/generals-dx8wasm) (live at
+> [generals.fadilabib.com](https://generals.fadilabib.com)), a browser port that runs on a Direct3D 8 to WebGL2
+> layer ([dx8wasm](https://github.com/fadi-labib/dx8wasm)). The `wasm-build` branch is upstream
+> [fbraz3/GeneralsX](https://github.com/fbraz3/GeneralsX) plus Emscripten/WebAssembly changes, and upstream is merged
+> in regularly. **Issues about the browser port go to the [game repo](https://github.com/fadi-labib/generals-dx8wasm/issues).**
+> For the native macOS, Linux and Windows builds, releases and support, use upstream: its releases are at
+> https://github.com/fbraz3/GeneralsX/releases, and upstream has its own official browser build at
+> [play.generalsx.org](https://play.generalsx.org/). The sponsor and funding links on this page belong to upstream,
+> not to this fork. Not affiliated with EA. EA has not endorsed and does not support this product.
+>
+> Everything below this line is upstream's README, unchanged.
+
+---
+
 <p align="center">
   <img src="assets/generalsx-zh_icon.png" alt="GeneralsX Logo" width="128" height="128">
 </p>
