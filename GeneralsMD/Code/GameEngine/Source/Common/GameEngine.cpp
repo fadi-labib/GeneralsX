@@ -103,6 +103,7 @@ extern "C" void gx_apply_pending_render_resolution();
 #include "GameLogic/Weapon.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/ControlBridge.h"
+#include "GameLogic/DatasetDump.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/RankInfo.h"
@@ -943,8 +944,19 @@ void GameEngine::init()
 				TheSkirmishGameInfo->setLocalIP(TheSkirmishGameInfo->getSlot(0)->getIP());
 				TheSkirmishGameInfo->enterGame();
 
-				const Int usaTmpl   = ThePlayerTemplateStore->getTemplateNumByName("FactionAmerica");
-				const Int chinaTmpl = ThePlayerTemplateStore->getTemplateNumByName("FactionChina");
+				Int usaTmpl   = ThePlayerTemplateStore->getTemplateNumByName("FactionAmerica");
+				Int chinaTmpl = ThePlayerTemplateStore->getTemplateNumByName("FactionChina");
+				// Dataset (R1): -factions A,B overrides the two slots' PlayerTemplates. An unknown
+				// name keeps the default and says so, rather than starting a match nobody asked for
+				// silently. Without -factions both stay FactionAmerica / FactionChina.
+				for (Int fs = 0; fs < 2; ++fs)
+				{
+					const AsciiString& want = TheGlobalData->m_wasmSlotFaction[fs];
+					if (want.isEmpty()) continue;
+					const Int t = ThePlayerTemplateStore->getTemplateNumByName(want);
+					if (t >= 0) { if (fs == 0) usaTmpl = t; else chinaTmpl = t; }
+					else MAIN_THREAD_EM_ASM({ console.error('[DATASET] unknown faction "' + UTF8ToString($0) + '" for slot ' + $1 + '; keeping the default'); }, want.str(), fs);
+				}
 
 				// -stress forces Brutal AI + huge cash for the headless perf repro. Otherwise
 				// the AI level comes from -aidifficulty (easy|medium|hard), default Easy. The
@@ -972,7 +984,31 @@ void GameEngine::init()
 				// bridge AI's strategy comes from the external LLM, not its AI level).
 				// Without -bridge slot 0 stays the human: this -file path is how a normal
 				// web skirmish starts, so it must never lose its player.
-				if (TheGlobalData->m_wasmBridgeSkirmish)
+				// Dataset (R1): -aivsai = no human at all. Both slots are skirmish AIs (this -file path
+				// already forces AISkirmishPlayer via m_forceSkirmishAI above), each at its own level
+				// from -aidiffs, else the -aidifficulty level. Same shape as -bridge's slot 0 below,
+				// without the bridge or slow-mo.
+				const Bool aiVsAi = TheGlobalData->m_wasmAIvsAI;
+				SlotState slotAIState[2] = { aiState, aiState };
+				for (Int ds = 0; ds < 2; ++ds)
+				{
+					const Int d = TheGlobalData->m_wasmSlotAIDifficulty[ds];
+					if (aiVsAi && d >= 0)
+						slotAIState[ds] = (d >= 2) ? SLOT_BRUTAL_AI : (d == 1) ? SLOT_MED_AI : SLOT_EASY_AI;
+				}
+				if (aiVsAi)
+				{
+					GameSlot ai0;
+					ai0.setState(slotAIState[0]);
+					ai0.setColor(0);
+					ai0.setPlayerTemplate(usaTmpl);
+					ai0.setStartPos(0);
+					ai0.setTeamNumber(-1);
+					TheSkirmishGameInfo->setSlot(0, ai0);
+					MAIN_THREAD_EM_ASM({ console.log('[DATASET] aivsai slots: ' + $0 + ' vs ' + $1 + ' (SlotState)'); },
+						(Int)slotAIState[0], (Int)slotAIState[1]);
+				}
+				else if (TheGlobalData->m_wasmBridgeSkirmish)
 				{
 					const SlotState oppState = stress ? SLOT_BRUTAL_AI
 						: (TheGlobalData->m_wasmAIDifficulty < 0 ? SLOT_MED_AI : aiState);
@@ -996,7 +1032,7 @@ void GameEngine::init()
 				}
 
 				GameSlot aiSlot;
-				aiSlot.setState(aiState);
+				aiSlot.setState(aiVsAi ? slotAIState[1] : aiState);
 				aiSlot.setColor(1);
 				aiSlot.setPlayerTemplate(chinaTmpl);
 				aiSlot.setStartPos(1);
@@ -1022,7 +1058,7 @@ void GameEngine::init()
 				const MapMetaData *md = TheMapCache ? TheMapCache->findMap(TheGlobalData->m_initialFile) : NULL;
 				if (md) { TheSkirmishGameInfo->setMapCRC(md->m_CRC); TheSkirmishGameInfo->setMapSize(md->m_filesize); }
 				else    { TheSkirmishGameInfo->setMapCRC(0); TheSkirmishGameInfo->setMapSize(0); }
-				TheSkirmishGameInfo->setSeed(1);
+				TheSkirmishGameInfo->setSeed(TheGlobalData->m_wasmGameSeed >= 0 ? TheGlobalData->m_wasmGameSeed : 1);
 				Money stressCash; stressCash.setStartingCash(500000);
 				TheSkirmishGameInfo->setStartingCash(stress ? stressCash : TheGlobalData->m_defaultStartingCash);
 				TheSkirmishGameInfo->startGame(0);
@@ -1051,6 +1087,18 @@ void GameEngine::init()
 				// the human slot. This marker just records that the opt-in was taken.
 				if (TheGlobalData->m_wasmBridgeSkirmish)
 					fprintf(stderr, "[BRIDGE] bridge opt-in enabled (-bridge): bridge player = knob-having skirmish AI\n");
+
+				// Dataset (R1): nobody watches an -aivsai match, so let logic run once per rendered
+				// frame with the render cap lifted (GameLogicDispatch raises the fps limit to the
+				// tick rate). Wall-clock pacing only: the simulation is fixed-step, so the replay
+				// is the same at any speed.
+				// The observer's idle camera would otherwise be recorded every frame
+				// (MSG_SET_REPLAY_CAMERA, ~95% of the replay's bytes) and carries no information.
+				if (aiVsAi)
+				{
+					TheWritableGlobalData->m_skirmishTickRate = 1000;
+					TheWritableGlobalData->m_saveCameraInReplay = FALSE;
+				}
 
 				TheWritableGlobalData->m_mapName = TheGlobalData->m_initialFile;
 				GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
@@ -1343,6 +1391,10 @@ void GameEngine::update()
 			// logic frames at all, not one slow frame, and the ring's own batching means
 			// arrival gaps say nothing about when the engine stopped.
 			GX_TEL_GAUGE("logic.frame", TheGameLogic->getFrame());
+#ifdef __EMSCRIPTEN__
+			// Dataset (R1): -statedump playback state. Inert without the flag.
+			DatasetDump_afterLogicFrame();
+#endif
 
 			if (!TheFramePacer->isTimeFrozen())
 			{
@@ -1443,6 +1495,7 @@ static void wasm_engine_frame()
 	if (!TheGameEngine || TheGameEngine->getQuitting()) { emscripten_cancel_main_loop(); return; }
 	gx_apply_pending_render_resolution();
 	wasm_stress_spawn();
+	DatasetDump_onEngineFrame();   // dataset (R1): -aivsai match end; inert without the flag
 	// LLM-general control bridge (-control / -bridge only; NULL otherwise): drain the
 	// /control WS at render framerate so the round-trip is responsive (the logic clock is
 	// slow headless). tick() is a no-op until a match is up and replies to a throwing op

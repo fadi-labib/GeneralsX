@@ -865,6 +865,95 @@ Int parseBridge(char *args[], int)
 	TheWritableGlobalData->m_wasmSlowmoSkirmish = TRUE;   // slow the sim so a slow LLM loop keeps up
 	return 1;
 }
+
+// GeneralsX @build dx8wasm - gameplay dataset (R1, generals-dx8wasm docs/DATASET.md). Every flag
+// below is opt-in and only read by the -file skirmish bootstrap (GameEngine.cpp) or, for
+// -statedump, by the replay playback path (DatasetDump.cpp). Without them nothing changes.
+static Int wasmParseDifficulty(const char* s)
+{
+	AsciiString d = s;
+	d.toLower();
+	if (d == "hard" || d == "brutal" || d == "2") return 2;
+	if (d == "medium" || d == "normal" || d == "med" || d == "1") return 1;
+	return 0;
+}
+
+// -aivsai: both -file skirmish slots are skirmish AIs; nobody plays. The match ends by itself
+// (exitGame, which also closes the replay cleanly) when a side is defeated or -maxframes is hit.
+Int parseAIvsAI(char *args[], int)
+{
+	TheWritableGlobalData->m_wasmAIvsAI = TRUE;
+	return 1;
+}
+
+// -factions A,B: PlayerTemplate names for slots 0 and 1, e.g. FactionAmerica,FactionGLAToxinGeneral.
+Int parseFactions(char *args[], int num)
+{
+	if (num > 1)
+	{
+		AsciiString all = args[1];
+		AsciiString a, b;
+		all.nextToken(&a, ",");
+		all.nextToken(&b, ",");
+		TheWritableGlobalData->m_wasmSlotFaction[0] = a;
+		TheWritableGlobalData->m_wasmSlotFaction[1] = b;
+		return 2;
+	}
+	return 1;
+}
+
+// -aidiffs a,b: per-slot AI level for -aivsai (easy|medium|hard each).
+Int parseAIDiffs(char *args[], int num)
+{
+	if (num > 1)
+	{
+		AsciiString all = args[1];
+		AsciiString a, b;
+		all.nextToken(&a, ",");
+		all.nextToken(&b, ",");
+		if (!a.isEmpty()) TheWritableGlobalData->m_wasmSlotAIDifficulty[0] = wasmParseDifficulty(a.str());
+		if (!b.isEmpty()) TheWritableGlobalData->m_wasmSlotAIDifficulty[1] = wasmParseDifficulty(b.str());
+		return 2;
+	}
+	return 1;
+}
+
+// -gameseed N: the -file skirmish's game seed (default 1).
+Int parseGameSeed(char *args[], int num)
+{
+	if (num > 1)
+	{
+		Int seed = atoi(args[1]);
+		if (seed < 0) seed = -seed;
+		TheWritableGlobalData->m_wasmGameSeed = seed;
+		return 2;
+	}
+	return 1;
+}
+
+// -maxframes N: -aivsai ends the match at logic frame N (0 = no cap).
+Int parseMaxFrames(char *args[], int num)
+{
+	if (num > 1)
+	{
+		Int n = atoi(args[1]);
+		TheWritableGlobalData->m_wasmMatchMaxFrames = n > 0 ? n : 0;
+		return 2;
+	}
+	return 1;
+}
+
+// -statedump K: while a -replay plays back, write full-information state every K logic frames.
+Int parseStateDump(char *args[], int num)
+{
+	if (num > 1)
+	{
+		Int k = atoi(args[1]);
+		TheWritableGlobalData->m_wasmStateDumpEvery = k > 0 ? k : 0;
+		return 2;
+	}
+	return 1;
+}
 #endif
 
 #if defined(RTS_DEBUG)
@@ -1565,6 +1654,12 @@ static CommandLineParam paramsForEngineInit[] =
 	{ "-slowmofps", parseSlowmoFps },
 	{ "-control", parseControl },
 	{ "-bridge", parseBridge },
+	{ "-aivsai", parseAIvsAI },
+	{ "-factions", parseFactions },
+	{ "-aidiffs", parseAIDiffs },
+	{ "-gameseed", parseGameSeed },
+	{ "-maxframes", parseMaxFrames },
+	{ "-statedump", parseStateDump },
 #endif
 
 #ifdef DEBUG_LOGGING

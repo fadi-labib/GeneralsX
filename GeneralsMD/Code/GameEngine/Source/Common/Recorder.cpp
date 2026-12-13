@@ -26,6 +26,7 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>  // dx8wasm: flush the IDBFS user-data mount when a replay is closed
 #include <dx8wasm/telemetry.h>
+#include "GameLogic/DatasetDump.h"
 #endif
 
 #include "Common/Recorder.h"
@@ -649,6 +650,14 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
       theSlotList = GameInfoToAsciiString(TheSkirmishGameInfo);
       DEBUG_LOG(("GameInfo String: %s",theSlotList.str()));
 			localIndex = 0;
+#ifdef __EMSCRIPTEN__
+			// GeneralsX @build dx8wasm - dataset (R1): in an -aivsai match no slot is local (both are
+			// skirmish AIs; the local player is a non-slot observer, which is also who issues the
+			// MSG_LOGIC_CRC records). Saying slot 0 here made playback's CRC comparator wait for CRCs
+			// from slot 0's player that never come, so the replay was never actually checked.
+			if (TheGlobalData->m_wasmAIvsAI)
+				localIndex = -1;
+#endif
     }
     else
     {
@@ -1584,6 +1593,13 @@ void RecorderClass::appendNextCommand() {
 			}
 		}
 	}
+
+#ifdef __EMSCRIPTEN__
+	// GeneralsX @build dx8wasm - dataset (R1): -statedump records every command playback reads,
+	// queued or not. No-op without -statedump.
+	if (!m_doingAnalysis)
+		DatasetDump_onReplayCommand(msg, m_nextFrame);
+#endif
 
 	if (type != GameMessage::MSG_BEGIN_NETWORK_MESSAGES && type != GameMessage::MSG_CLEAR_GAME_DATA && !m_doingAnalysis)
 	{
