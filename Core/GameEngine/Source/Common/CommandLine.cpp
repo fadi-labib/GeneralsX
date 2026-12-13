@@ -954,6 +954,25 @@ Int parseStateDump(char *args[], int num)
 	}
 	return 1;
 }
+
+// -fogevery N: with -statedump, the shroud grid cadence in logic frames (0 = no fog grid).
+Int parseFogEvery(char *args[], int num)
+{
+	if (num > 1)
+	{
+		Int n = atoi(args[1]);
+		TheWritableGlobalData->m_wasmStateDumpFogEvery = n > 0 ? n : 0;
+		return 2;
+	}
+	return 1;
+}
+
+// -keephulks: with -statedump, keep the non-gameplay objects (hulks, debris, beams, parachutes).
+Int parseKeepHulks(char *args[], int)
+{
+	TheWritableGlobalData->m_wasmStateDumpKeepHulks = TRUE;
+	return 1;
+}
 #endif
 
 #if defined(RTS_DEBUG)
@@ -1660,6 +1679,8 @@ static CommandLineParam paramsForEngineInit[] =
 	{ "-gameseed", parseGameSeed },
 	{ "-maxframes", parseMaxFrames },
 	{ "-statedump", parseStateDump },
+	{ "-fogevery", parseFogEvery },
+	{ "-keephulks", parseKeepHulks },
 #endif
 
 #ifdef DEBUG_LOGGING

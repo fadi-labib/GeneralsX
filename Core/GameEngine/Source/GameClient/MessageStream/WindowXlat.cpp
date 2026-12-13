@@ -55,6 +55,9 @@
 #include "GameClient/WindowXlat.h"
 #include "GameClient/Shell.h"
 #include "GameClient/Display.h"
+#ifdef __EMSCRIPTEN__
+#include "GameClient/GxClickTrace.h"
+#endif
 
 
 // DEFINES ////////////////////////////////////////////////////////////////////
@@ -191,6 +194,9 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 		}
 		else
 		{
+#ifdef __EMSCRIPTEN__
+			if( msg->getType() == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN ) gxClickTrace_leftPress( "locked", FALSE, TheShell && TheShell->isShellActive() );
+#endif
 			return KEEP_MESSAGE;
 		}
 	}
@@ -241,6 +247,10 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 			GameWindowMessage gwm = rawMouseToWindowMessage( msg );
 			if( TheWindowManager )
 				returnCode = TheWindowManager->winProcessMouseEvent( gwm, &mousePos, nullptr );
+#ifdef __EMSCRIPTEN__
+			// GeneralsX @build dx8wasm - click-consumer trace (OPEN-ITEMS §0p): who took this press.
+			const Bool gxWmUsed = returnCode == WIN_INPUT_USED;
+#endif
 
 			if( TheShell && TheShell->isShellActive() )
 				returnCode = WIN_INPUT_USED;
@@ -248,6 +258,16 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 			if ( TheInGameUI && TheInGameUI->getInputEnabled() == FALSE )
 				returnCode = WIN_INPUT_USED;
 
+#ifdef __EMSCRIPTEN__
+			if( msg->getType() == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN )
+			{
+				const char* outcome = "world";
+				if( gxWmUsed ) outcome = "gui";
+				else if( TheShell && TheShell->isShellActive() ) outcome = "shell";
+				else if( TheInGameUI && TheInGameUI->getInputEnabled() == FALSE ) outcome = "disabled";
+				gxClickTrace_leftPress( outcome, gxWmUsed, TheShell && TheShell->isShellActive() );
+			}
+#endif
 			break;
 
 		}

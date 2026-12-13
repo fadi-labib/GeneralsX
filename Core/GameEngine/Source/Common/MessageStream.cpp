@@ -35,6 +35,9 @@
 
 #include "GameClient/InGameUI.h"
 #include "GameLogic/GameLogic.h"
+#ifdef __EMSCRIPTEN__
+#include "GameClient/GxClickTrace.h"
+#endif
 
 /// The singleton message stream for messages going to TheGameLogic
 MessageStream *TheMessageStream = nullptr;
@@ -1077,6 +1080,13 @@ void MessageStream::propagateMessages()
 {
 	MessageStream::TranslatorData *ss;
 	GameMessage *msg, *next;
+#ifdef __EMSCRIPTEN__
+	// GeneralsX @build dx8wasm - click-consumer trace (GxClickTrace.h): a left click that got past
+	// the GUI becomes MSG_MOUSE_LEFT_CLICK (MetaEventTranslator, on release). Note which translator
+	// consumed it, read-only; the dispositions are not changed.
+	Bool gxSawClick = FALSE;
+	UnsignedInt gxClickHandler = 0;
+#endif
 
 	// process each Translator
 	for( ss=m_firstTranslator; ss; ss=ss->m_next )
@@ -1089,9 +1099,17 @@ void MessageStream::propagateMessages()
 #endif
 				)
 			{
+#ifdef __EMSCRIPTEN__
+				const Bool gxIsClick = msg->getType() == GameMessage::MSG_MOUSE_LEFT_CLICK
+					|| msg->getType() == GameMessage::MSG_MOUSE_LEFT_DOUBLE_CLICK;
+				if (gxIsClick) gxSawClick = TRUE;
+#endif
 				GameMessageDisposition disp = ss->m_translator->translateGameMessage(msg);
 				if (disp == DESTROY_MESSAGE)
 				{
+#ifdef __EMSCRIPTEN__
+					if (gxIsClick && !gxClickHandler) gxClickHandler = ss->m_priority;
+#endif
 					next = msg->next();
 					deleteInstance(msg);
 					continue;
@@ -1101,6 +1119,23 @@ void MessageStream::propagateMessages()
 			next = msg->next();
 		}
 	}
+#ifdef __EMSCRIPTEN__
+	if (gxSawClick)
+	{
+		Int gxNet = 0;
+		const char* gxFirst = nullptr;
+		for (const GameMessage* m = m_firstMessage; m; m = m->next())
+		{
+			const Int t = (Int)m->getType();
+			if (t > GameMessage::MSG_BEGIN_NETWORK_MESSAGES && t < GameMessage::MSG_END_NETWORK_MESSAGES)
+			{
+				if (!gxNet) gxFirst = GameMessage::getCommandTypeAsString(m->getType());
+				++gxNet;
+			}
+		}
+		gxClickTrace_worldClick(gxClickHandler, gxNet, gxFirst);
+	}
+#endif
 
 	// Transfer all messages that reached the end of the stream to TheCommandList.
 	// Note that the client translators above can also create game messages.

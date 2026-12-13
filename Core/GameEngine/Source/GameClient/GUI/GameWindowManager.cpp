@@ -45,6 +45,93 @@
 #include "GameClient/GameWindowGlobal.h"
 #ifdef __EMSCRIPTEN__
 #include <dx8wasm/telemetry.h>   // input-loss diagnosis counters + the modal/captor introspection below
+#include "GameClient/GxClickTrace.h"
+#include <string.h>
+
+// ---- click-consumer trace (GxClickTrace.h) --------------------------------------------------
+// State for the press being routed right now: winProcessMouseEvent fills it, WindowTranslator reads
+// it in the same call chain and emits the record. Plain statics: all of this runs on the one thread
+// that pumps the message stream.
+namespace
+{
+char s_ctName[48];                 // the consuming window's name, copied at once
+const char* s_ctRoute = "none";    // captor | grab | modal | hit | none
+Int s_ctGadget = 0;                // 1 = a gadget (button, slider, list...) took it
+UnsignedInt s_ctId = 0;            // press counter, shared by input.click and input.click_world
+
+// A window's .wnd name ("Menus/QuitMenu.wnd:ButtonReturn"); windows created in code have none,
+// so the nearest named ancestor stands in, marked with '~'.
+void copyWindowName(GameWindow* w, char* out, size_t cap)
+{
+	out[0] = 0;
+	Bool own = TRUE;
+	for (GameWindow* g = w; g; g = g->winGetParent(), own = FALSE)
+	{
+		const AsciiString& n = g->winGetInstanceData()->m_decoratedNameString;
+		if (n.isEmpty()) continue;
+		const char* src = n.str();
+		// Keep the end: "Menus/" prefixes carry nothing and the gadget name is what matters.
+		const size_t len = strlen(src), room = cap - 2;
+		if (len > room) src += len - room;
+		snprintf(out, cap, "%s%s", own ? "" : "~", src);
+		return;
+	}
+	snprintf(out, cap, "%s", w ? "(unnamed)" : "");
+}
+} // namespace
+
+void gxClickTrace_wmLeftDown()
+{
+	s_ctName[0] = 0;
+	s_ctRoute = "none";
+	s_ctGadget = 0;
+}
+
+void gxClickTrace_wmConsumer(GameWindow* w, const char* route)
+{
+	if (!w) return;
+	copyWindowName(w, s_ctName, sizeof(s_ctName));
+	s_ctRoute = route;
+	s_ctGadget = BitIsSet(w->winGetInstanceData()->getStyle(), GWS_GADGET_WINDOW) ? 1 : 0;
+}
+
+void gxClickTrace_leftPress(const char* outcome, Bool wmUsed, Bool shell)
+{
+	++s_ctId;
+	char d[DX8WASM_TEL_DETAIL_MAX];
+	if (wmUsed)
+		snprintf(d, sizeof(d), "n=%u o=%s s=%d r=%s g=%d w=%s", s_ctId, outcome, shell ? 1 : 0, s_ctRoute, s_ctGadget, s_ctName[0] ? s_ctName : "(none)");
+	else
+		snprintf(d, sizeof(d), "n=%u o=%s s=%d r=none g=0 w=-", s_ctId, outcome, shell ? 1 : 0);
+	dx8wasm_tel_log("input.click", d);
+	char c[DX8WASM_TEL_NAME_MAX];
+	snprintf(c, sizeof(c), "input.click.%s", outcome);
+	dx8wasm_tel_counter(c, 1);
+	// Not reset here: a GUI press whose window was destroyed by the click still reports its name.
+}
+
+void gxClickTrace_worldClick(UnsignedInt handlerPriority, Int netCommands, const char* firstCommand)
+{
+	// Translator priorities from GameClient::init (GeneralsMD GameClient.cpp).
+	const char* h = "none";
+	switch (handlerPriority)
+	{
+		case 0:   h = "none"; break;
+		case 10:  h = "window"; break;
+		case 20:  h = "meta"; break;
+		case 25:  h = "hotkey"; break;
+		case 30:  h = "place"; break;
+		case 40:  h = "guicommand"; break;
+		case 50:  h = "selection"; break;
+		case 60:  h = "lookat"; break;
+		case 70:  h = "command"; break;
+		case 100: h = "hintspy"; break;
+		default:  h = "other"; break;
+	}
+	char d[DX8WASM_TEL_DETAIL_MAX];
+	snprintf(d, sizeof(d), "n=%u h=%s c=%d m=%s", s_ctId, h, netCommands, firstCommand && *firstCommand ? firstCommand : "-");
+	dx8wasm_tel_log("input.click_world", d);
+}
 #endif
 #include "GameClient/GadgetListBox.h"
 #include "GameClient/GadgetComboBox.h"
@@ -838,7 +925,7 @@ WinInputReturnCode GameWindowManager::winProcessMouseEvent( GameWindowMessage ms
 	// GeneralsX @build dx8wasm - input-loss diagnosis (OPEN-ITEMS §0o): second hop. A left press that
 	// arrived here but is then reported USED never reaches the world (SelectionTranslator); one
 	// reported NOT_USED did. Together with input.sdl_left_down this brackets where a click died.
-	if( msg == GWM_LEFT_DOWN ) dx8wasm_tel_counter("input.wm_left_down", 1);
+	if( msg == GWM_LEFT_DOWN ) { dx8wasm_tel_counter("input.wm_left_down", 1); gxClickTrace_wmLeftDown(); }
 #endif
 
 	// clear tooltip ... it will be reset if necessary
@@ -872,6 +959,9 @@ WinInputReturnCode GameWindowManager::winProcessMouseEvent( GameWindowMessage ms
 
 						// if used clear the event
 						returnCode = WIN_INPUT_USED;
+#ifdef __EMSCRIPTEN__
+						if( msg == GWM_LEFT_DOWN ) gxClickTrace_wmConsumer( win, "captor" );
+#endif
 						break;
 
 					}
@@ -890,7 +980,12 @@ WinInputReturnCode GameWindowManager::winProcessMouseEvent( GameWindowMessage ms
 
 				// if used clear the event
 				if(	winSendInputMsg( m_mouseCaptor, msg, packedMouseCoords, 0 ) == MSG_HANDLED )
+				{
 					returnCode = WIN_INPUT_USED;
+#ifdef __EMSCRIPTEN__
+					if( msg == GWM_LEFT_DOWN ) gxClickTrace_wmConsumer( m_mouseCaptor, "captor" );
+#endif
+				}
 
 			}
 
@@ -992,6 +1087,9 @@ WinInputReturnCode GameWindowManager::winProcessMouseEvent( GameWindowMessage ms
 
 			// mark event handled
 			returnCode = WIN_INPUT_USED;
+#ifdef __EMSCRIPTEN__
+			if( msg == GWM_LEFT_DOWN ) gxClickTrace_wmConsumer( m_grabWindow, "grab" );
+#endif
 
 		}
 		else
@@ -1087,6 +1185,9 @@ WinInputReturnCode GameWindowManager::winProcessMouseEvent( GameWindowMessage ms
 
 						// event is used
 						returnCode = WIN_INPUT_USED;
+#ifdef __EMSCRIPTEN__
+						if( msg == GWM_LEFT_DOWN ) gxClickTrace_wmConsumer( tempWin, (m_modalHead && m_modalHead->window) ? "modal" : "hit" );
+#endif
 
 					}
 
