@@ -416,6 +416,14 @@ public:
 	Bool m_wasmControlBridge;				///< -control: create the LLM-general ControlBridge and drain the /control channel each frame. Implied by -bridge. Off by default, so a normal game never pays for it.
 	Bool m_wasmBridgeSkirmish;				///< -bridge: LLM-general MCP opt-in. Bundles slow-mo and marks the boot as bridge-driven (the ControlBridge binds itself to the knob-having skirmish AI). Opt-in only; off by default.
 	AsciiString m_wasmBridgeSide;			///< Task 4.3: side (faction) of the skirmish AI the ControlBridge must bind to. With two skirmish AIs in the bridge match (bridge AI + fighting opponent), this makes the binding deterministic: tick() binds only to the build-list owner whose getSide() matches this. Empty => legacy "first build-list owner" behavior.
+	// GeneralsX @build dx8wasm - gameplay dataset (R1). All off by default; a launch without these
+	// flags is unchanged. See generals-dx8wasm docs/DATASET.md.
+	Bool m_wasmAIvsAI;						///< -aivsai: the -file skirmish puts a skirmish AI in slot 0 too (no human), runs logic as fast as rendering allows, and ends the match (exitGame) when a side is defeated or -maxframes is reached.
+	AsciiString m_wasmSlotFaction[2];		///< -factions A,B: PlayerTemplate names for -file skirmish slots 0 and 1. Empty => FactionAmerica / FactionChina (unchanged default).
+	Int m_wasmSlotAIDifficulty[2];			///< -aidiffs a,b: per-slot AI level under -aivsai (0=easy,1=med,2=hard). -1 => the -aidifficulty level.
+	Int m_wasmGameSeed;						///< -gameseed N: skirmish game seed for the -file skirmish. -1 => 1 (unchanged default).
+	Int m_wasmMatchMaxFrames;				///< -maxframes N: under -aivsai, end the match at logic frame N. 0 => no cap.
+	Int m_wasmStateDumpEvery;				///< -statedump K: during -replay playback, write full-information game state every K logic frames to /tmp/gxdataset/states.ndjson. 0 => off.
 	AsciiString m_loadSaveGame;				///< If this is specified, load a save game file from the command-line
 	AsciiString m_loadReplayGame;			///< If this is specified, play a replay file from the command-line
 

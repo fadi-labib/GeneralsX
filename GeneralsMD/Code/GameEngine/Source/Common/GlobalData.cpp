@@ -1073,6 +1073,14 @@ GlobalData::GlobalData()
 	m_wasmControlBridge = FALSE;
 	m_wasmBridgeSkirmish = FALSE;
 	m_wasmBridgeSide.clear();
+	m_wasmAIvsAI = FALSE;
+	m_wasmSlotFaction[0].clear();
+	m_wasmSlotFaction[1].clear();
+	m_wasmSlotAIDifficulty[0] = -1;
+	m_wasmSlotAIDifficulty[1] = -1;
+	m_wasmGameSeed = -1;
+	m_wasmMatchMaxFrames = 0;
+	m_wasmStateDumpEvery = 0;
 
 	m_simulateReplays.clear();
 	m_simulateReplayJobs = SIMULATE_REPLAYS_SEQUENTIAL;
