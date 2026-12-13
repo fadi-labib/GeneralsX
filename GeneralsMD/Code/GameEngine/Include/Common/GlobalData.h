@@ -424,6 +424,8 @@ public:
 	Int m_wasmGameSeed;						///< -gameseed N: skirmish game seed for the -file skirmish. -1 => 1 (unchanged default).
 	Int m_wasmMatchMaxFrames;				///< -maxframes N: under -aivsai, end the match at logic frame N. 0 => no cap.
 	Int m_wasmStateDumpEvery;				///< -statedump K: during -replay playback, write full-information game state every K logic frames to /tmp/gxdataset/states.ndjson. 0 => off.
+	Int m_wasmStateDumpFogEvery;			///< -fogevery N: with -statedump, add each playable side's shroud grid to the records at frames that are multiples of N (and the final one). -1 => 300 (10 game-seconds); 0 => no fog.
+	Bool m_wasmStateDumpKeepHulks;			///< -keephulks: with -statedump, keep hulks, debris, parachutes and other non-gameplay objects that the dump drops by default (docs/DATASET.md "Dropped objects").
 	AsciiString m_loadSaveGame;				///< If this is specified, load a save game file from the command-line
 	AsciiString m_loadReplayGame;			///< If this is specified, play a replay file from the command-line
 

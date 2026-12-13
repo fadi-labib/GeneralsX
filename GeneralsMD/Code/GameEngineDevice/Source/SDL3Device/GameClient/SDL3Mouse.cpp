@@ -1128,6 +1128,13 @@ void SDL3Mouse::addSDLEvent(SDL_Event *event)
 	if (nextFreeIndex == m_nextGetIndex) {
 		// GeneralsX @bugfix BenderAI 18/02/2026 Temporarily disable debug logging (Phase 1.8)
 		// fprintf(stderr, "WARNING: SDL3Mouse::addSDLEvent() buffer full (dropped event)\n");
+#ifdef __EMSCRIPTEN__
+		// GeneralsX @build dx8wasm - OPEN-ITEMS §0p: a press dropped here never reaches
+		// input.sdl_left_down below, so without this it looks like SDL never saw it.
+		dx8wasm_tel_counter("input.sdl_ring_full_dropped", 1);
+		if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button == SDL_BUTTON_LEFT)
+			dx8wasm_tel_counter("input.sdl_left_down_dropped", 1);
+#endif
 		return;
 	}
 

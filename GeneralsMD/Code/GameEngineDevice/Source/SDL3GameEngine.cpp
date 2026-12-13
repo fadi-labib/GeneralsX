@@ -59,6 +59,9 @@
 #include "Common/LocalFileSystem.h"
 #include "GameLogic/VictoryConditions.h"
 #include "GameClient/MapUtil.h"
+#ifdef __EMSCRIPTEN__
+#include <dx8wasm/telemetry.h>   // GeneralsX @build dx8wasm - input.sdl_buttons gauge
+#endif
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/NetworkInterface.h"
 #include <SDL3/SDL.h>
@@ -539,6 +542,21 @@ void SDL3GameEngine::setIsActive(Bool isActive)
  */
 void SDL3GameEngine::pollSDL3Events(void)
 {
+#ifdef __EMSCRIPTEN__
+	// GeneralsX @build dx8wasm - OPEN-ITEMS §0p: SDL's own button mask, once a second. SDL ignores a
+	// button-down while it believes that button is already held (a lost button-up), and such a
+	// press never becomes an SDL event at all -- the page counts it, input.sdl_left_down does not.
+	// A dead-input snapshot that shows input.sdl_buttons=1 with no press in flight names that cause.
+	// Runs from every pollSDL3Events() caller (update() and serviceWindowsOS()). Client side only: reads SDL state, touches nothing the simulation reads.
+	{
+		static Uint64 s_lastButtonsGauge = 0;
+		const Uint64 now = SDL_GetTicks();
+		if (now - s_lastButtonsGauge >= 1000) {
+			s_lastButtonsGauge = now;
+			dx8wasm_tel_gauge("input.sdl_buttons", (double)SDL_GetMouseState(nullptr, nullptr));
+		}
+	}
+#endif
 	if (!m_SDLWindow) {
 		return;
 	}

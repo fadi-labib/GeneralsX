@@ -1081,6 +1081,8 @@ GlobalData::GlobalData()
 	m_wasmGameSeed = -1;
 	m_wasmMatchMaxFrames = 0;
 	m_wasmStateDumpEvery = 0;
+	m_wasmStateDumpFogEvery = -1;
+	m_wasmStateDumpKeepHulks = FALSE;
 
 	m_simulateReplays.clear();
 	m_simulateReplayJobs = SIMULATE_REPLAYS_SEQUENTIAL;

@@ -8,10 +8,11 @@
 //    count, end time) filled in, i.e. exactly the shape a normal quit leaves.
 //
 //  * -statedump K (playback of a -replay): every K logic frames, plus once when playback ends,
-//    appends one NDJSON line with the FULL-information game state (every player's money, power,
-//    score counters, and every unit/building with owner, position and health -- not fog-limited;
-//    fog can be recomputed later from positions) and every command the replay fed the simulation
-//    since the previous line. The output is a MEMFS file, /tmp/gxdataset/states.ndjson, which the
+//    appends one NDJSON line with the FULL-information game state (schema 2: every player's money,
+//    power, score counters, general's rank/points/sciences, completed upgrades and production
+//    queues; every unit/building with owner, position, health, current order and what it is
+//    producing; supply left in every supply source; each side's shroud grid every -fogevery frames)
+//    and every command the replay fed the simulation since the previous line. The output is a MEMFS file, /tmp/gxdataset/states.ndjson, which the
 //    harness reads once with FS.readFile: a match-hour of state is tens of MB, far beyond what the
 //    telemetry ring (96-byte details) or per-line console logging can carry without loss.
 //
@@ -34,6 +35,17 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/VictoryConditions.h"
 #include "GameLogic/Module/BodyModule.h"
+#include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/DozerAIUpdate.h"
+#include "GameLogic/Module/ProductionUpdate.h"
+#include "GameLogic/Module/SupplyWarehouseDockUpdate.h"
+#include "GameLogic/AIStateMachine.h"
+#include "GameLogic/PartitionManager.h"
+#include "GameLogic/TerrainLogic.h"
+#include "Common/NameKeyGenerator.h"
+#include "Common/Science.h"
+#include "Common/Upgrade.h"
+#include <vector>
 #include "Common/GameEngine.h"
 #include <cstdarg>
 #include <cstdio>
@@ -157,7 +169,37 @@ void aivsaiCheck()
 
 // ---------------------------------------------------------------------------------------------
 // -statedump K: full-information state during replay playback.
+//
+// Everything below only READS simulation state (const getters, findUpdateModule, findObjectByID,
+// the partition cells' shroud counters). Nothing here allocates name keys after the first record,
+// rolls a random number, or touches an object, so the CRC comparator that keeps running during the
+// dump is the proof that the dump does not perturb the simulation (replay-determinism-test).
 // ---------------------------------------------------------------------------------------------
+const Int kStateSchema = 2;
+const Int kDefaultFogEvery = 300;   // 10 game-seconds
+
+// Names for AIStateType (AIStateMachine.h), indexed by value; written once into the header so a
+// record can carry the integer.
+const char* const kAIStateNames[] = {
+	"IDLE", "MOVE_TO", "FOLLOW_WAYPOINT_PATH_AS_TEAM", "FOLLOW_WAYPOINT_PATH_AS_INDIVIDUALS",
+	"FOLLOW_WAYPOINT_PATH_AS_TEAM_EXACT", "FOLLOW_WAYPOINT_PATH_AS_INDIVIDUALS_EXACT", "FOLLOW_PATH",
+	"FOLLOW_EXITPRODUCTION_PATH", "WAIT", "ATTACK_POSITION", "ATTACK_OBJECT", "FORCE_ATTACK_OBJECT",
+	"ATTACK_AND_FOLLOW_OBJECT", "DEAD", "DOCK", "ENTER", "GUARD", "HUNT", "WANDER", "PANIC", "ATTACK_SQUAD",
+	"GUARD_TUNNEL_NETWORK", "GET_REPAIRED", "MOVE_OUT_OF_THE_WAY", "MOVE_AND_TIGHTEN", "MOVE_AND_EVACUATE",
+	"MOVE_AND_EVACUATE_AND_EXIT", "MOVE_AND_DELETE", "ATTACK_AREA", "HACK_INTERNET", "ATTACK_MOVE_TO",
+	"ATTACKFOLLOW_WAYPOINT_PATH_AS_INDIVIDUALS", "ATTACKFOLLOW_WAYPOINT_PATH_AS_TEAM", "FACE_OBJECT",
+	"FACE_POSITION", "RAPPEL_INTO", "COMBATDROP", "EXIT", "PICK_UP_CRATE", "MOVE_AWAY_FROM_REPULSORS",
+	"WANDER_IN_PLACE", "BUSY", "EXIT_INSTANTLY", "GUARD_RETALIATE",
+};
+static_assert(sizeof(kAIStateNames) / sizeof(kAIStateNames[0]) == (size_t)AI_GUARD_RETALIATE + 1,
+	"kAIStateNames is out of step with AIStateType");
+
+struct ScienceName { ScienceType type; AsciiString name; };
+std::vector<ScienceName> s_sciences;          // every science in Science.ini, resolved once
+NameKeyType s_warehouseKey = NAMEKEY_INVALID;  // "SupplyWarehouseDockUpdate"
+Int s_fogEvery = 0;
+UnsignedInt s_droppedTotal = 0;
+
 char kindLetter(const Object* o)
 {
 	if (o->isKindOf(KINDOF_STRUCTURE)) return 'S';
@@ -165,6 +207,20 @@ char kindLetter(const Object* o)
 	if (o->isKindOf(KINDOF_INFANTRY))  return 'I';
 	if (o->isKindOf(KINDOF_VEHICLE))   return 'V';
 	return 'O';
+}
+
+// The "Dropped objects" rule of docs/DATASET.md, word for word: an object of kind O (not a
+// structure, aircraft, infantry or vehicle) is dropped when it has zero max health, or is a hulk or
+// a parachute -- unless it is a crate, mine, demo/booby trap, supply source, tech building, drone,
+// or something that can attack. -keephulks keeps them all.
+Bool isNonGameplay(const Object* o, char kind, Real maxHp)
+{
+	if (kind != 'O') return FALSE;
+	if (o->isKindOf(KINDOF_CRATE) || o->isKindOf(KINDOF_MINE) || o->isKindOf(KINDOF_DEMOTRAP)
+		|| o->isKindOf(KINDOF_BOOBY_TRAP) || o->isKindOf(KINDOF_SUPPLY_SOURCE) || o->isKindOf(KINDOF_TECH_BUILDING)
+		|| o->isKindOf(KINDOF_DRONE) || o->isKindOf(KINDOF_CAN_ATTACK))
+		return FALSE;
+	return maxHp <= 0.0f || o->isKindOf(KINDOF_HULK) || o->isKindOf(KINDOF_PARACHUTE);
 }
 
 Bool wantObject(const Object* o, const Player* owner)
@@ -185,10 +241,80 @@ void writeLine(const std::string& line)
 	fputc('\n', s_out);
 }
 
+// ---- fog: run-length coded shroud grid -----------------------------------------------------
+// One value per partition cell, row-major from the map's low corner (y outer, x inner):
+// 0 clear (a unit of that side sees it now), 1 fogged (seen before), 2 shrouded (never seen).
+// Runs of equal values become LEB128 varints of (runLength << 2 | value), base64-encoded.
+void appendBase64(std::string& out, const std::vector<unsigned char>& b)
+{
+	static const char* const T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	size_t i = 0;
+	for (; i + 2 < b.size(); i += 3)
+	{
+		const unsigned v = (b[i] << 16) | (b[i + 1] << 8) | b[i + 2];
+		out.push_back(T[(v >> 18) & 63]); out.push_back(T[(v >> 12) & 63]);
+		out.push_back(T[(v >> 6) & 63]);  out.push_back(T[v & 63]);
+	}
+	if (i < b.size())
+	{
+		const unsigned v = (b[i] << 16) | (i + 1 < b.size() ? b[i + 1] << 8 : 0);
+		out.push_back(T[(v >> 18) & 63]); out.push_back(T[(v >> 12) & 63]);
+		out.push_back(i + 1 < b.size() ? T[(v >> 6) & 63] : '=');
+		out.push_back('=');
+	}
+}
+
+void appendFog(std::string& j, Int playerIndex)
+{
+	const Int w = ThePartitionManager->getCellCountX(), h = ThePartitionManager->getCellCountY();
+	std::vector<unsigned char> bytes;
+	bytes.reserve(256);
+	UnsignedInt counts[3] = { 0, 0, 0 };
+	Int runVal = -1;
+	UnsignedInt runLen = 0;
+	auto flush = [&]() {
+		if (runLen == 0) return;
+		UnsignedInt v = (runLen << 2) | (UnsignedInt)runVal;
+		do { unsigned char c = v & 0x7f; v >>= 7; if (v) c |= 0x80; bytes.push_back(c); } while (v);
+	};
+	for (Int y = 0; y < h; ++y)
+		for (Int x = 0; x < w; ++x)
+		{
+			const CellShroudStatus st = ThePartitionManager->getShroudStatusForPlayer(playerIndex, x, y);
+			const Int v = st == CELLSHROUD_CLEAR ? 0 : (st == CELLSHROUD_FOGGED ? 1 : 2);
+			++counts[v];
+			if (v == runVal) { ++runLen; continue; }
+			flush();
+			runVal = v;
+			runLen = 1;
+		}
+	flush();
+	appendf(j, "{\"index\":%d,\"counts\":[%u,%u,%u],\"rle\":\"", playerIndex, counts[0], counts[1], counts[2]);
+	appendBase64(j, bytes);
+	j.append("\"}");
+}
+
 void writeHeader()
 {
+	// Resolved once, before any state is read. Every name looked up here already has a key (Science.ini
+	// and the module factory registered them at startup), so this adds nothing to the name-key table.
+	s_sciences.clear();
+	if (TheScienceStore)
+	{
+		std::vector<AsciiString> names = TheScienceStore->friend_getScienceNames();
+		for (size_t i = 0; i < names.size(); ++i)
+		{
+			ScienceName sn;
+			sn.type = (ScienceType)NAMEKEY(names[i]);
+			sn.name = names[i];
+			s_sciences.push_back(sn);
+		}
+	}
+	s_warehouseKey = NAMEKEY("SupplyWarehouseDockUpdate");
+	s_fogEvery = TheGlobalData->m_wasmStateDumpFogEvery < 0 ? kDefaultFogEvery : TheGlobalData->m_wasmStateDumpFogEvery;
+
 	std::string j;
-	appendf(j, "{\"type\":\"header\",\"schema\":1,\"every\":%d,\"map\":", TheGlobalData->m_wasmStateDumpEvery);
+	appendf(j, "{\"type\":\"header\",\"schema\":%d,\"every\":%d,\"map\":", kStateSchema, TheGlobalData->m_wasmStateDumpEvery);
 	appendJsonString(j, TheGlobalData->m_mapName.str());
 	j.append(",\"players\":[");
 	Bool first = TRUE;
@@ -205,8 +331,67 @@ void writeHeader()
 		appendf(j, ",\"playable\":%s,\"ai\":%s}", p->isPlayableSide() ? "true" : "false",
 			p->isSkirmishAIPlayer() ? "true" : "false");
 	}
-	j.append("]}");
+	j.append("],\"ai_states\":[");
+	for (size_t i = 0; i < sizeof(kAIStateNames) / sizeof(kAIStateNames[0]); ++i)
+	{
+		if (i) j.push_back(',');
+		appendJsonString(j, kAIStateNames[i]);
+	}
+	j.push_back(']');
+	Region3D ext;
+	ext.lo.x = ext.lo.y = ext.lo.z = ext.hi.x = ext.hi.y = ext.hi.z = 0.0f;
+	if (TheTerrainLogic) TheTerrainLogic->getExtent(&ext);
+	appendf(j, ",\"fog\":{\"every\":%d,\"w\":%d,\"h\":%d,\"cell\":%.1f,\"origin\":[%.1f,%.1f],\"enc\":\"rle2-leb128-b64\"}",
+		s_fogEvery, ThePartitionManager ? ThePartitionManager->getCellCountX() : 0,
+		ThePartitionManager ? ThePartitionManager->getCellCountY() : 0, TheGlobalData->m_partitionCellSize, ext.lo.x, ext.lo.y);
+	appendf(j, ",\"supply_box_value\":%d,\"keep_hulks\":%s}", TheGlobalData->m_baseValuePerSupplyBox,
+		TheGlobalData->m_wasmStateDumpKeepHulks ? "true" : "false");
 	writeLine(j);
+}
+
+// [state, target, goalX, goalY, dozerTask] for an object with an AI, else 0.
+void appendOrder(std::string& j, Object* o)
+{
+	AIUpdateInterface* ai = o->getAI();
+	if (!ai) { j.append(",0"); return; }
+	const Int state = (Int)ai->getAIStateType();
+	ObjectID target = INVALID_ID;
+	Int task = -1;
+	DozerAIInterface* dozer = ai->getDozerAIInterface();
+	if (dozer)
+	{
+		const DozerTask t = dozer->getCurrentTask();
+		if (t >= 0 && t < DOZER_NUM_TASKS) { task = (Int)t; target = dozer->getTaskTarget(t); }
+	}
+	if (target == INVALID_ID)
+	{
+		if (const Object* victim = ai->getCurrentVictim()) target = victim->getID();
+	}
+	if (target == INVALID_ID)
+	{
+		if (const Object* goal = ai->getGoalObject()) target = goal->getID();
+	}
+	const Coord3D* goal = nullptr;
+	if (state == AI_GUARD || state == AI_GUARD_RETALIATE) goal = ai->getGuardLocation();
+	else if (ai->isMoving() || state == AI_ATTACK_POSITION || state == AI_ATTACK_AREA || state == AI_ATTACK_MOVE_TO)
+		goal = ai->getGoalPosition();
+	if (goal) appendf(j, ",[%d,%u,%.1f,%.1f,%d]", state, (unsigned)target, goal->x, goal->y, task);
+	else appendf(j, ",[%d,%u,null,null,%d]", state, (unsigned)target, task);
+}
+
+void appendProductionEntry(std::string& j, const ProductionEntry* e)
+{
+	if (e->getProductionType() == PRODUCTION_UPGRADE && e->getProductionUpgrade())
+	{
+		j.append("\"R\",");
+		appendJsonString(j, e->getProductionUpgrade()->getUpgradeName().str());
+	}
+	else
+	{
+		j.append("\"U\",");
+		appendJsonString(j, e->getProductionObject() ? e->getProductionObject()->getName().str() : "");
+	}
+	appendf(j, ",%.1f,%d", e->getPercentComplete(), e->getProductionQuantityRemaining());
 }
 
 void writeState(UnsignedInt frame, Bool final)
@@ -221,40 +406,142 @@ void writeState(UnsignedInt frame, Bool final)
 		if (!p || !p->isPlayableSide()) continue;
 		if (!first) j.push_back(',');
 		first = FALSE;
+		const Int pi = (Int)p->getPlayerIndex();
 		const UnsignedInt cash = p->getMoney() ? p->getMoney()->countMoney() : 0;
 		const Int prod = p->getEnergy() ? p->getEnergy()->getProduction() : 0;
 		const Int cons = p->getEnergy() ? p->getEnergy()->getConsumption() : 0;
 		const Bool defeated = TheVictoryConditions ? TheVictoryConditions->hasBeenDefeated(p) : FALSE;
 		ScoreKeeper* sk = p->getScoreKeeper();
 		appendf(j, "{\"index\":%d,\"money\":%u,\"power\":[%d,%d],\"defeated\":%s",
-			(Int)p->getPlayerIndex(), cash, prod, cons, defeated ? "true" : "false");
+			pi, cash, prod, cons, defeated ? "true" : "false");
 		if (sk)
 			appendf(j, ",\"score\":[%d,%d,%d,%d,%d,%d,%d,%d]",
 				sk->getTotalUnitsBuilt(), sk->getTotalUnitsLost(), sk->getTotalUnitsDestroyed(),
 				sk->getTotalBuildingsBuilt(), sk->getTotalBuildingsLost(), sk->getTotalBuildingsDestroyed(),
 				sk->getTotalMoneyEarned(), sk->getTotalMoneySpent());
-		j.push_back('}');
+		// General's promotions: rank, experience, unspent purchase points, and every science held.
+		appendf(j, ",\"rank\":%d,\"xp\":%d,\"spp\":%d,\"sciences\":[", p->getRankLevel(), p->getSkillPoints(),
+			p->getSciencePurchasePoints());
+		Bool f2 = TRUE;
+		for (size_t s = 0; s < s_sciences.size(); ++s)
+		{
+			if (!p->hasScience(s_sciences[s].type)) continue;
+			if (!f2) j.push_back(',');
+			f2 = FALSE;
+			appendJsonString(j, s_sciences[s].name.str());
+		}
+		// Completed player-wide upgrades.
+		j.append("],\"upgrades\":[");
+		f2 = TRUE;
+		if (TheUpgradeCenter)
+			for (const UpgradeTemplate* ut = TheUpgradeCenter->firstUpgradeTemplate(); ut; ut = ut->friend_getNext())
+			{
+				if (ut->getUpgradeType() != UPGRADE_TYPE_PLAYER || !p->hasUpgradeComplete(ut)) continue;
+				if (!f2) j.push_back(',');
+				f2 = FALSE;
+				appendJsonString(j, ut->getUpgradeName().str());
+			}
+		// Every production queue this side owns: [producerId, "U"nit|"R"esearch, name, percent, left].
+		j.append("],\"production\":[");
+		f2 = TRUE;
+		std::string objUpg;
+		for (Object* o = TheGameLogic->getFirstObject(); o; o = o->getNextObject())
+		{
+			const Player* owner = o->getControllingPlayer();
+			if (!owner || (Int)owner->getPlayerIndex() != pi) continue;
+			if (ProductionUpdateInterface* pu = o->getProductionUpdateInterface())
+				for (const ProductionEntry* e = pu->firstProduction(); e; e = pu->nextProduction(e))
+				{
+					if (!f2) j.push_back(',');
+					f2 = FALSE;
+					appendf(j, "[%u,", (unsigned)o->getID());
+					appendProductionEntry(j, e);
+					j.push_back(']');
+				}
+			// Completed object-level upgrades (one building's or unit's own): [objectId, [names]].
+			if (TheUpgradeCenter && o->getObjectCompletedUpgradeMask().any())
+			{
+				objUpg.append(objUpg.empty() ? "" : ",");
+				appendf(objUpg, "[%u,[", (unsigned)o->getID());
+				Bool f3 = TRUE;
+				for (const UpgradeTemplate* ut = TheUpgradeCenter->firstUpgradeTemplate(); ut; ut = ut->friend_getNext())
+				{
+					if (ut->getUpgradeType() != UPGRADE_TYPE_OBJECT || !o->hasUpgrade(ut)) continue;
+					if (!f3) objUpg.push_back(',');
+					f3 = FALSE;
+					appendJsonString(objUpg, ut->getUpgradeName().str());
+				}
+				objUpg.append("]]");
+			}
+		}
+		j.append("],\"obj_upgrades\":[");
+		j.append(objUpg);
+		j.append("]}");
 	}
 	j.append("],\"objects\":[");
 	first = TRUE;
+	UnsignedInt dropped = 0;
+	std::string supply;
 	for (Object* o = TheGameLogic->getFirstObject(); o; o = o->getNextObject())
 	{
 		const Player* owner = o->getControllingPlayer();
 		if (!wantObject(o, owner)) continue;
 		const ThingTemplate* tt = o->getTemplate();
 		if (!tt) continue;
+		const BodyModuleInterface* body = o->getBodyModule();
+		const Real maxHp = body ? body->getMaxHealth() : 0.0f;
+		const char kind = kindLetter(o);
+		if (!TheGlobalData->m_wasmStateDumpKeepHulks && isNonGameplay(o, kind, maxHp)) { ++dropped; continue; }
 		if (!first) j.push_back(',');
 		first = FALSE;
 		const Coord3D* pos = o->getPosition();
-		const BodyModuleInterface* body = o->getBodyModule();
 		appendf(j, "[%u,", (unsigned)o->getID());
 		appendJsonString(j, tt->getName().str());
-		appendf(j, ",%d,\"%c\",%.1f,%.1f,%.2f,%.0f,%.0f,%d,%d]",
-			owner ? (Int)owner->getPlayerIndex() : -1, kindLetter(o), pos->x, pos->y, o->getOrientation(),
-			body ? body->getHealth() : 0.0f, body ? body->getMaxHealth() : 0.0f,
+		appendf(j, ",%d,\"%c\",%.1f,%.1f,%.2f,%.0f,%.0f,%d,%d",
+			owner ? (Int)owner->getPlayerIndex() : -1, kind, pos->x, pos->y, o->getOrientation(),
+			body ? body->getHealth() : 0.0f, maxHp,
 			(Int)o->getVeterancyLevel(), o->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION) ? 1 : 0);
+		appendOrder(j, o);
+		// What it is producing right now (head of its queue), else 0.
+		const ProductionUpdateInterface* pu = (owner && owner->isPlayableSide()) ? o->getProductionUpdateInterface() : nullptr;
+		const ProductionEntry* head = pu ? pu->firstProduction() : nullptr;
+		if (head)
+		{
+			j.push_back(',');
+			appendJsonString(j, head->getProductionType() == PRODUCTION_UPGRADE && head->getProductionUpgrade()
+				? head->getProductionUpgrade()->getUpgradeName().str()
+				: (head->getProductionObject() ? head->getProductionObject()->getName().str() : ""));
+		}
+		else j.append(",0");
+		j.push_back(']');
+		// Supply left in every supply dock / pile.
+		if (s_warehouseKey != NAMEKEY_INVALID)
+			if (const SupplyWarehouseDockUpdate* wh = (const SupplyWarehouseDockUpdate*)o->findUpdateModule(s_warehouseKey))
+			{
+				if (!supply.empty()) supply.push_back(',');
+				appendf(supply, "[%u,%d]", (unsigned)o->getID(), wh->getBoxesStored());
+			}
 	}
-	appendf(j, "],\"ncmds\":%u,\"cmds\":[", s_cmdsPending);
+	j.append("],\"supply\":[");
+	j.append(supply);
+	s_droppedTotal += dropped;
+	appendf(j, "],\"dropped\":%u", dropped);
+	// Fog of war, at its own cadence (and always on the final record).
+	if (s_fogEvery > 0 && ThePartitionManager && (final || frame % (UnsignedInt)s_fogEvery == 0))
+	{
+		j.append(",\"fog\":[");
+		first = TRUE;
+		for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+		{
+			Player* p = ThePlayerList->getNthPlayer(i);
+			if (!p || !p->isPlayableSide()) continue;
+			if (!first) j.push_back(',');
+			first = FALSE;
+			appendFog(j, (Int)p->getPlayerIndex());
+		}
+		j.push_back(']');
+	}
+	appendf(j, ",\"ncmds\":%u,\"cmds\":[", s_cmdsPending);
 	j.append(s_cmdBuf);
 	j.append("]}");
 	writeLine(j);
