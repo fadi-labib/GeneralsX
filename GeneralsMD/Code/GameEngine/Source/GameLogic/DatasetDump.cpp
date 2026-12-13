@@ -194,6 +194,31 @@ const char* const kAIStateNames[] = {
 static_assert(sizeof(kAIStateNames) / sizeof(kAIStateNames[0]) == (size_t)AI_GUARD_RETALIATE + 1,
 	"kAIStateNames is out of step with AIStateType");
 
+// AI modules with their own state machines use state IDs from 1000 up, outside AIStateType ("note
+// that these must be distinct (numerically) from AIStateType" in each). The enums live in the
+// modules' .cpp files, so the names are copied here, in enum order; a row whose state is >= 1000
+// carries the module key as a 6th element and the header maps it ("ai_module_states").
+struct ModuleStates { const char* key; const char* module; Int first; const char* const* names; Int count; };
+const char* const kJetStates[] = {   // JetAIUpdate.cpp JetAIStateType, JETAISTATETYPE_FIRST = 1000
+	"TAXI_FROM_HANGAR", "TAKING_OFF_AWAIT_CLEARANCE", "TAXI_TO_TAKEOFF", "PAUSE_BEFORE_TAKEOFF", "TAKING_OFF",
+	"LANDING_AWAIT_CLEARANCE", "LANDING", "TAXI_FROM_LANDING", "ORIENT_FOR_PARKING_PLACE", "RELOAD_AMMO",
+	"RETURNING_FOR_LANDING", "RETURN_TO_DEAD_AIRFIELD", "CIRCLING_DEAD_AIRFIELD",
+};
+const char* const kChinookStates[] = {   // ChinookAIUpdate.cpp ChinookAIStateType, _FIRST = 1000
+	"TAKING_OFF", "LANDING", "MOVE_TO_AND_LAND", "MOVE_TO_AND_EVAC", "LAND_AND_EVAC", "EVAC_AND_TAKEOFF",
+	"MOVE_TO_AND_EVAC_AND_EXIT", "LAND_AND_EVAC_AND_EXIT", "EVAC_AND_EXIT", "TAKEOFF_AND_EXIT", "HEAD_OFF_MAP",
+	"MOVE_TO_COMBAT_DROP", "DO_COMBAT_DROP", "MOVE_TO_AND_EVAC_AND_EXIT_INIT",
+};
+const char* const kHackStates[] = {   // HackInternetAIUpdate.h, UNPACKING = 1000
+	"UNPACKING", "HACK_INTERNET", "PACKING",
+};
+const ModuleStates kModuleStates[] = {
+	{ "jet", "JetAIUpdate", 1001, kJetStates, (Int)(sizeof(kJetStates) / sizeof(kJetStates[0])) },
+	{ "chinook", "ChinookAIUpdate", 1001, kChinookStates, (Int)(sizeof(kChinookStates) / sizeof(kChinookStates[0])) },
+	{ "hack_internet", "HackInternetAIUpdate", 1000, kHackStates, (Int)(sizeof(kHackStates) / sizeof(kHackStates[0])) },
+};
+NameKeyType s_chinookKey = NAMEKEY_INVALID, s_hackKey = NAMEKEY_INVALID;
+
 struct ScienceName { ScienceType type; AsciiString name; };
 std::vector<ScienceName> s_sciences;          // every science in Science.ini, resolved once
 NameKeyType s_warehouseKey = NAMEKEY_INVALID;  // "SupplyWarehouseDockUpdate"
@@ -311,6 +336,8 @@ void writeHeader()
 		}
 	}
 	s_warehouseKey = NAMEKEY("SupplyWarehouseDockUpdate");
+	s_chinookKey = NAMEKEY("ChinookAIUpdate");
+	s_hackKey = NAMEKEY("HackInternetAIUpdate");
 	s_fogEvery = TheGlobalData->m_wasmStateDumpFogEvery < 0 ? kDefaultFogEvery : TheGlobalData->m_wasmStateDumpFogEvery;
 
 	std::string j;
@@ -337,7 +364,19 @@ void writeHeader()
 		if (i) j.push_back(',');
 		appendJsonString(j, kAIStateNames[i]);
 	}
-	j.push_back(']');
+	j.append("],\"ai_module_states\":{");
+	for (size_t m = 0; m < sizeof(kModuleStates) / sizeof(kModuleStates[0]); ++m)
+	{
+		const ModuleStates& ms = kModuleStates[m];
+		appendf(j, "%s\"%s\":{\"module\":\"%s\",\"first\":%d,\"names\":[", m ? "," : "", ms.key, ms.module, ms.first);
+		for (Int i = 0; i < ms.count; ++i)
+		{
+			if (i) j.push_back(',');
+			appendJsonString(j, ms.names[i]);
+		}
+		j.append("]}");
+	}
+	j.push_back('}');
 	Region3D ext;
 	ext.lo.x = ext.lo.y = ext.lo.z = ext.hi.x = ext.hi.y = ext.hi.z = 0.0f;
 	if (TheTerrainLogic) TheTerrainLogic->getExtent(&ext);
@@ -349,7 +388,8 @@ void writeHeader()
 	writeLine(j);
 }
 
-// [state, target, goalX, goalY, dozerTask] for an object with an AI, else 0.
+// [state, target, goalX, goalY, dozerTask] for an object with an AI, else 0; a module-private state
+// (>= 1000) adds the module key ("jet", "chinook", "hack_internet" or "other").
 void appendOrder(std::string& j, Object* o)
 {
 	AIUpdateInterface* ai = o->getAI();
@@ -375,8 +415,17 @@ void appendOrder(std::string& j, Object* o)
 	if (state == AI_GUARD || state == AI_GUARD_RETALIATE) goal = ai->getGuardLocation();
 	else if (ai->isMoving() || state == AI_ATTACK_POSITION || state == AI_ATTACK_AREA || state == AI_ATTACK_MOVE_TO)
 		goal = ai->getGoalPosition();
-	if (goal) appendf(j, ",[%d,%u,%.1f,%.1f,%d]", state, (unsigned)target, goal->x, goal->y, task);
-	else appendf(j, ",[%d,%u,null,null,%d]", state, (unsigned)target, task);
+	if (goal) appendf(j, ",[%d,%u,%.1f,%.1f,%d", state, (unsigned)target, goal->x, goal->y, task);
+	else appendf(j, ",[%d,%u,null,null,%d", state, (unsigned)target, task);
+	if (state >= 1000)
+	{
+		const char* key = "other";
+		if (ai->getJetAIUpdate()) key = "jet";
+		else if (o->findUpdateModule(s_chinookKey)) key = "chinook";
+		else if (o->findUpdateModule(s_hackKey)) key = "hack_internet";
+		appendf(j, ",\"%s\"", key);
+	}
+	j.push_back(']');
 }
 
 void appendProductionEntry(std::string& j, const ProductionEntry* e)
