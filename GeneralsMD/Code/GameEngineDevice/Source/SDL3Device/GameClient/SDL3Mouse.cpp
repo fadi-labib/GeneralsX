@@ -99,6 +99,11 @@ constexpr FourCC seq_id = {'s', 'e', 'q', ' '};
 constexpr FourCC rate_id = {'r', 'a', 't', 'e'};
 constexpr FourCC list_id = {'L', 'I', 'S', 'T'};
 
+// GeneralsX @bugfix dx8wasm - RIFF chunks sit at any (even) offset in the file buffer, so these structs are
+// read at addresses that do not meet uint32_t's 4-byte alignment (UBSan: misaligned member access).
+// Packing them to 1 makes those accesses well-defined unaligned reads; the layouts are unchanged
+// (the static_asserts below hold).
+#pragma pack(push, 1)
 struct ANIHeader
 {
 	uint32_t size; // Should be 32 bytes (all fields below)
@@ -118,8 +123,20 @@ struct RIFFChunk
 	uint32_t size; // Size of the file minus 8 bytes
 	FourCC type; // Should be 'ACON' in the first chunk
 };
+#pragma pack(pop)
+
+static_assert(sizeof(RIFFChunk) == 12, "RIFFChunk size is not 12 bytes");
 
 static_assert(sizeof(ANIHeader) == 36, "ANIHeader size is not 36 bytes");
+
+// GeneralsX @bugfix dx8wasm - true when the chunk's 8-byte header and its data both lie inside [begin, end).
+static bool chunkFits(const RIFFChunk* chunk, const char* end)
+{
+	const char* p = (const char*)chunk;
+	if (end - p < 8)
+		return false;
+	return (size_t)(end - p - 8) >= (size_t)chunk->size;
+}
 
 static RIFFChunk* getNextChunk(RIFFChunk* chunk)
 {
@@ -302,7 +319,7 @@ AnimatedCursor* SDL3Mouse::loadCursorFromFile(const char* filepath)
 
 	RIFFChunk* chunk = (RIFFChunk*)((char*)file_buffer + sizeof(RIFFChunk));
 
-	while (chunk != NULL && (char *)chunk < file_buffer + size)
+	while (chunk != NULL && (char *)chunk < file_buffer + size && chunkFits(chunk, file_buffer + size))
 	{
 		if (chunk->id == anih_id)
 		{
@@ -327,7 +344,7 @@ AnimatedCursor* SDL3Mouse::loadCursorFromFile(const char* filepath)
 			bool has_hotspot = false;
 
 			RIFFChunk *frame = (RIFFChunk*)((char *)chunk + sizeof(RIFFChunk));
-			while (frame != NULL && (char *)frame < file_buffer + size)
+			while (frame != NULL && (char *)frame < file_buffer + size && chunkFits(frame, file_buffer + size))
 			{
 				if (frame->id == icon_id)
 				{

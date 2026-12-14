@@ -88,7 +88,8 @@ Int OpfsFile::read(void* buffer, Int bytes)
 	if (m_pos >= m_size) {
 		return 0;
 	}
-	if (m_pos + bytes > m_size) {
+	// GeneralsX @bugfix dx8wasm - compare without forming m_pos + bytes, which overflows Int for a huge request.
+	if (bytes > m_size - m_pos) {
 		bytes = m_size - m_pos;
 	}
 	// A null buffer means "skip these bytes" in this codebase's File contract, and several
@@ -176,11 +177,12 @@ Bool OpfsFile::fill(Int) { return FALSE; }
 
 Int OpfsFile::seek(Int bytes, seekMode mode)
 {
-	Int p;
+	// GeneralsX @bugfix dx8wasm - 64-bit arithmetic: m_pos/m_size + bytes can overflow Int; clamped below.
+	long long p;
 	switch (mode) {
 		case File::START:   p = bytes; break;
-		case File::CURRENT: p = m_pos + bytes; break;
-		case File::END:     p = m_size + bytes; break;   // END with a negative offset, as fseek
+		case File::CURRENT: p = (long long)m_pos + bytes; break;
+		case File::END:     p = (long long)m_size + bytes; break;   // END with a negative offset, as fseek
 		default:            return -1;
 	}
 	if (p < 0) {
@@ -189,7 +191,7 @@ Int OpfsFile::seek(Int bytes, seekMode mode)
 	if (p > m_size) {
 		p = m_size;
 	}
-	m_pos = p;
+	m_pos = (Int)p;
 	return m_pos;
 }
 

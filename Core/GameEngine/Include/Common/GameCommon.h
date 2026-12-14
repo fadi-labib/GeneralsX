@@ -322,19 +322,21 @@ const VeterancyLevelFlags VETERANCY_LEVEL_FLAGS_NONE = 0x00000000;
 // @fix Use 1U (32-bit) instead of 1UL. On ARM64 macOS, unsigned long is 64-bit,
 // so 1UL << (LEVEL_REGULAR - 1) = 1UL << (-1) shifts to bit 63, which is outside
 // the 32-bit VeterancyLevelFlags range. With 1U, it wraps to bit 31 (matching Windows x86).
+// GeneralsX @bugfix dx8wasm - the wrap is now spelled out (& 31): a shift by -1 is undefined behaviour
+// (UBSan), x86 and wasm both happened to mask it. Same bit 31 for LEVEL_REGULAR, now by definition.
 inline Bool getVeterancyLevelFlag(VeterancyLevelFlags flags, VeterancyLevel dt)
 {
-	return (flags & (1U << (dt - 1))) != 0;
+	return (flags & (1U << ((dt - 1) & 31))) != 0;
 }
 
 inline VeterancyLevelFlags setVeterancyLevelFlag(VeterancyLevelFlags flags, VeterancyLevel dt)
 {
-	return (flags | (1U << (dt - 1)));
+	return (flags | (1U << ((dt - 1) & 31)));
 }
 
 inline VeterancyLevelFlags clearVeterancyLevelFlag(VeterancyLevelFlags flags, VeterancyLevel dt)
 {
-	return (flags & ~(1U << (dt - 1)));
+	return (flags & ~(1U << ((dt - 1) & 31)));
 }
 
 // ----------------------------------------------------------------------------------------------

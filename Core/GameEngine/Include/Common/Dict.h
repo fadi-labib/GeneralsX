@@ -266,7 +266,10 @@ private:
 	void releaseData();
 	DictPair *ensureUnique(int numPairsNeeded, Bool preserveData, DictPair *pairToTranslate);
 
-	enum DictPairKeyType
+	// GeneralsX @bugfix dx8wasm - a key packs a NameKeyType and a DataType into one value, so almost every
+	// stored value lies outside the enumerators; without a fixed underlying type that is undefined
+	// (UBSan: "not a valid value for type 'DictPairKeyType'"). With one, every UnsignedInt is valid.
+	enum DictPairKeyType CPP_11(: UnsignedInt)
 	{
 		DICTPAIRKEY_ILLEGAL = 0
 	};
@@ -314,10 +317,15 @@ private:
 		unsigned short	m_refCount;						// reference count
 		unsigned short	m_numPairsAllocated;  // length of data allocated
 		unsigned short	m_numPairsUsed;				// length of data allocated
+		// GeneralsX @bugfix dx8wasm - pad the header to 8 bytes: the pairs start right after it (peek()), and
+		// at 6 bytes every DictPair -- an int and a pointer -- was misaligned (UBSan; on 64-bit by 6 bytes).
+		// Everything sizes the block with sizeof(DictPairData), so nothing else changes.
+		unsigned short	m_pad;
 		//DictPair m_pairs[];
 
 		DictPair* peek() { return (DictPair*)(this+1); }
 	};
+	static_assert(sizeof(DictPairData) == 8, "DictPairData must keep the pairs after it aligned");
 
 	#ifdef RTS_DEBUG
 	void validate() const;
