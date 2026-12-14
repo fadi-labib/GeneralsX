@@ -86,3 +86,27 @@ if(RTS_BUILD_OPTION_ASAN)
         add_link_options(-fsanitize=address)
     endif()
 endif()
+
+# GeneralsX @feature dx8wasm - UBSan. -fno-sanitize-recover is left off on purpose: one run should
+# list every distinct report, not stop at the first. vptr needs RTTI on every TU and the engine
+# mixes in C, so it is excluded; function is excluded because the engine casts callback types
+# freely (a known, benign pattern here) and it would drown everything else.
+if(RTS_BUILD_OPTION_UBSAN)
+    if(MSVC)
+        message(FATAL_ERROR "RTS_BUILD_OPTION_UBSAN needs clang or gcc")
+    endif()
+    add_compile_options(-fsanitize=undefined -fno-sanitize=vptr,function)
+    add_link_options(-fsanitize=undefined -fno-sanitize=vptr,function)
+endif()
+
+# GeneralsX @feature dx8wasm - ThreadSanitizer (native clang/gcc only; wasm has no TSan runtime).
+if(RTS_BUILD_OPTION_TSAN)
+    if(MSVC OR EMSCRIPTEN)
+        message(FATAL_ERROR "RTS_BUILD_OPTION_TSAN needs a native clang or gcc build")
+    endif()
+    if(RTS_BUILD_OPTION_ASAN)
+        message(FATAL_ERROR "RTS_BUILD_OPTION_TSAN and RTS_BUILD_OPTION_ASAN cannot be combined")
+    endif()
+    add_compile_options(-fsanitize=thread)
+    add_link_options(-fsanitize=thread)
+endif()

@@ -108,6 +108,18 @@ else()
 endif()
 add_link_options(-sSTACK_SIZE=${GX_STACK_SIZE})
 
+# GeneralsX @feature dx8wasm - Emscripten's own runtime checks ride along with a sanitizer build:
+# ASSERTIONS=1 (runtime API misuse, pthread/proxying errors), STACK_OVERFLOW_CHECK=2 (stack pointer
+# checked on every function entry) and function names so ASan/UBSan stacks are readable.
+# Not ASSERTIONS=2: in Emscripten 6.0.2 it range-checks the deliberately truncating low-word store
+# inside writeI53ToI64, so any 64-bit GL query result above 2^32 (dx8wasm's GPU frame timer, whose
+# first sample spans the whole map load under ASan) aborts with "too large to write as 32-bit".
+# SAFE_HEAP is left out: it is incompatible with ASan, which already covers what it would catch.
+if(RTS_BUILD_OPTION_ASAN OR RTS_BUILD_OPTION_UBSAN)
+  add_link_options(-sASSERTIONS=1 -sSTACK_OVERFLOW_CHECK=2 --profiling-funcs)
+  message(STATUS "GeneralsX: sanitizer build -- ASSERTIONS=1, STACK_OVERFLOW_CHECK=2, named frames")
+endif()
+
 # WebGL2/GLES3: dx8wasm renders through a WebGL2 context. main() runs on the
 # PROXY_TO_PTHREAD worker, so the canvas is transferred to that worker
 # (OffscreenCanvas). The worker owns the canvas + its requestAnimationFrame, which
