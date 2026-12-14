@@ -77,8 +77,13 @@ inline void LeaveCriticalSection(CRITICAL_SECTION *cs) {
     
     if (cs->ref_count == 0) {
         cs->owner = 0;
-        pthread_mutex_unlock(&cs->mutex);
     }
+    // GeneralsX @bugfix dx8wasm - the mutex is PTHREAD_MUTEX_RECURSIVE, so every lock needs its own
+    // unlock. Unlocking only when ref_count reached 0 leaked one lock level per nested enter
+    // (AsciiString::ensureUniqueBufferOfSize -> releaseBuffer does this constantly), so the first
+    // thread to nest held the critical section for good and any other thread taking it would block
+    // forever. Found under ThreadSanitizer: TheAsciiStringCriticalSection was 16305 levels deep.
+    pthread_mutex_unlock(&cs->mutex);
 }
 
 #ifdef __cplusplus

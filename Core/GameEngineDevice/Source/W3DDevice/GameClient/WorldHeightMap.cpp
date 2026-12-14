@@ -1317,8 +1317,9 @@ Bool WorldHeightMap::ParseBlendTileData(DataChunkInput &file, DataChunkInfo *inf
 */
 Bool WorldHeightMap::ParseObjectDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
-	WorldHeightMap *pThis = (WorldHeightMap *)file.m_userData;
-	return pThis->ParseObjectData(file, info, userData, info->version >= K_OBJECTS_VERSION_2);
+	// GeneralsX @bugfix dx8wasm - ParseObjectData uses no member state and is now static; the old call went
+	// through file.m_userData, which is null on some load paths (UBSan: member call on null pointer).
+	return ParseObjectData(file, info, userData, info->version >= K_OBJECTS_VERSION_2);
 }
 
 /**

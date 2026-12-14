@@ -93,6 +93,33 @@ add_link_options(-pthread -sPROXY_TO_PTHREAD=1
 add_compile_options(-fwasm-exceptions)
 add_link_options(-fwasm-exceptions)
 
+# GeneralsX @bugfix dx8wasm - thread stacks. Emscripten's default STACK_SIZE is 64 KB, and every
+# pthread inherits it (DEFAULT_PTHREAD_STACK_SIZE=0), including the PROXY_TO_PTHREAD thread the
+# whole engine runs on. The engine was written for Windows' 1 MB default: one function alone,
+# PathfindZoneManager::calculateZones (map load and every zone rebuild), takes a 144 KB frame.
+# wasm has no guard page and release builds no stack check, so each such call silently wrote about
+# 80 KB past the end of the stack into whatever memory lay below it. Found with
+# STACK_OVERFLOW_CHECK=2 on an -aivsai match. 1 MB matches Windows and upstream's own wasm build;
+# sanitizer builds need more because ASan pads every stack frame with redzones.
+if(RTS_BUILD_OPTION_ASAN)
+  set(GX_STACK_SIZE 4194304)
+else()
+  set(GX_STACK_SIZE 1048576)
+endif()
+add_link_options(-sSTACK_SIZE=${GX_STACK_SIZE})
+
+# GeneralsX @feature dx8wasm - Emscripten's own runtime checks ride along with a sanitizer build:
+# ASSERTIONS=1 (runtime API misuse, pthread/proxying errors), STACK_OVERFLOW_CHECK=2 (stack pointer
+# checked on every function entry) and function names so ASan/UBSan stacks are readable.
+# Not ASSERTIONS=2: in Emscripten 6.0.2 it range-checks the deliberately truncating low-word store
+# inside writeI53ToI64, so any 64-bit GL query result above 2^32 (dx8wasm's GPU frame timer, whose
+# first sample spans the whole map load under ASan) aborts with "too large to write as 32-bit".
+# SAFE_HEAP is left out: it is incompatible with ASan, which already covers what it would catch.
+if(RTS_BUILD_OPTION_ASAN OR RTS_BUILD_OPTION_UBSAN)
+  add_link_options(-sASSERTIONS=1 -sSTACK_OVERFLOW_CHECK=2 --profiling-funcs)
+  message(STATUS "GeneralsX: sanitizer build -- ASSERTIONS=1, STACK_OVERFLOW_CHECK=2, named frames")
+endif()
+
 # WebGL2/GLES3: dx8wasm renders through a WebGL2 context. main() runs on the
 # PROXY_TO_PTHREAD worker, so the canvas is transferred to that worker
 # (OffscreenCanvas). The worker owns the canvas + its requestAnimationFrame, which

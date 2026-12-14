@@ -2,7 +2,7 @@
 option(RTS_GAMEMEMORY_ENABLE "Enables the memory pool and dynamic memory allocator." ON)
 
 # Disable Game Memory if ASAN is enabled - Game Memory overrides new/delete and interferes with ASAN
-if(RTS_BUILD_OPTION_ASAN)
+if(RTS_BUILD_OPTION_ASAN OR RTS_BUILD_OPTION_TSAN)
     set(RTS_GAMEMEMORY_ENABLE OFF)
 endif()
 

@@ -1049,7 +1049,9 @@ WWINLINE int WWMath::Float_To_Int_Chop(float f)
     int sign	= (a>>31);												// sign = 0xFFFFFFFF if original value is negative, 0 if positive
     int mantissa	= (a&((1<<23)-1))|(1<<23);						// extract mantissa and add the hidden bit
     int exponent	= ((a&0x7fffffff)>>23)-127;					// extract the exponent
-    int r	= ((unsigned int)(mantissa)<<8)>>(31-exponent);	// ((1<<exponent)*mantissa)>>24 -- (we know that mantissa > (1<<24))
+    // GeneralsX @bugfix dx8wasm - shift counts outside 0..31 (|f| < 1 or |f| >= 2^31) were undefined; mask them
+    // the way x86 and wasm shifts already do, so results are unchanged and defined (found by UBSan).
+    int r	= ((unsigned int)(mantissa)<<8)>>((31-exponent)&31);	// ((1<<exponent)*mantissa)>>24 -- (we know that mantissa > (1<<24))
     return ((r ^ (sign)) - sign ) &~ (exponent>>31);			// add original sign. If exponent was negative, make return value 0.
 }
 
@@ -1061,9 +1063,11 @@ WWINLINE int WWMath::Float_To_Int_Floor(float f)
 
 	int exponent	= (a>>23)-127;										// extract the exponent
 	int expsign	= ~(exponent>>31);									// 0xFFFFFFFF if exponent is positive, 0 otherwise
-	int imask		= ( (1<<(31-(exponent))))-1;					// mask for true integer values
+	// GeneralsX @bugfix dx8wasm - masked shift and unsigned arithmetic: same bits as before, no UB (UBSan:
+	// shift exponent out of range, and INT_MIN - 1 overflow, for |f| >= 2^31).
+	int imask		= (int)((1u<<((31-exponent)&31))-1u);					// mask for true integer values
 	int mantissa	= (a&((1<<23)-1));								// extract mantissa (without the hidden bit)
-	int r			= ((unsigned int)(mantissa|(1<<23))<<8)>>(31-exponent);	// ((1<<exponent)*(mantissa|hidden bit))>>24 -- (we know that mantissa > (1<<24))
+	int r			= ((unsigned int)(mantissa|(1<<23))<<8)>>((31-exponent)&31);	// ((1<<exponent)*(mantissa|hidden bit))>>24 -- (we know that mantissa > (1<<24))
 
 	r = ((r & expsign) ^ (sign)) + ((!((mantissa<<8)&imask)&(expsign^((a-1)>>31)))&sign);	// if (fabs(value)<1.0) value = 0; copy sign; if (value < 0 && value==(int)(value)) value++;
 	return r;

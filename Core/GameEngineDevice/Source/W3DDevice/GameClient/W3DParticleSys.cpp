@@ -364,7 +364,9 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			RGBAArray[pointCount] = getVertexColor(*p->getColor(), p->getAlpha(), shaderType, useSharedBlendMode);
 
 			m_uvRects[pointCount] = uvRect;
-			angleArray[pointCount] = (uint8)(p->getAngle() * 255.0f / (2.0f * PI));
+			// GeneralsX @bugfix dx8wasm - via Int: a negative angle wraps (as on Windows/x86) instead of being UB;
+			// the wasm build used to saturate it to 0.
+			angleArray[pointCount] = (uint8)(Int)(p->getAngle() * 255.0f / (2.0f * PI));
 
 			if (++pointCount == MAX_POINTS_PER_GROUP)
 			{

@@ -73,7 +73,10 @@ template <typename Type, size_t Size> char (*ArraySizeHelper(Type(&)[Size]))[Siz
 #define REAL_TO_SHORT(x)					((Short)(x))
 #define REAL_TO_UNSIGNEDSHORT(x)	((UnsignedShort)(x))
 #define REAL_TO_BYTE(x)						((Byte)(x))
-#define REAL_TO_UNSIGNEDBYTE(x)		((UnsignedByte)(x))
+// GeneralsX @bugfix dx8wasm - float -> unsigned char is undefined outside 0..255 (UBSan: negative
+// radar alphas). Going through Int gives the wrapped byte x86 and the original Windows game produce;
+// the wasm build used to saturate negatives to 0 instead. Every use is in rendering code, not logic.
+#define REAL_TO_UNSIGNEDBYTE(x)		((UnsignedByte)(Int)(x))
 #define REAL_TO_CHAR(x)						((Char)(x))
 #define DOUBLE_TO_REAL(x)					((Real)(x))
 #define DOUBLE_TO_INT(x)					((Int)(x))
