@@ -42,6 +42,13 @@ if(SAGE_USE_SDL3)
         if(EMSCRIPTEN)
             set(SDL_SHARED OFF CACHE BOOL "No shared libs on wasm" FORCE)
             set(SDL_STATIC ON  CACHE BOOL "Static SDL3 for wasm" FORCE)
+            # GeneralsX @bugfix dx8wasm - OPEN-ITEMS 0p (dead input: cursor moves, clicks and keys do nothing).
+            # SDL3 defaults SDL_PTHREADS to OFF on Emscripten, which compiles SDL with SDL_THREADS_DISABLED:
+            # SDL_LockMutex becomes a no-op. Under PROXY_TO_PTHREAD the canvas pointer handlers run on the
+            # browser main thread and push into SDL's event queue while the engine thread pops from it, so
+            # the unlocked doubly-linked queue can tear (head lost, tail detached) and every later event is
+            # appended where SDL_PollEvent never looks. Real mutexes make the two threads take turns.
+            set(SDL_PTHREADS ON CACHE BOOL "SDL locks must be real: events are pushed from the browser main thread" FORCE)
         else()
             set(SDL_SHARED ON CACHE BOOL "Build SDL3 as shared library" FORCE)
             set(SDL_STATIC OFF CACHE BOOL "Don't build static library" FORCE)
