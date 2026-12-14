@@ -93,6 +93,21 @@ add_link_options(-pthread -sPROXY_TO_PTHREAD=1
 add_compile_options(-fwasm-exceptions)
 add_link_options(-fwasm-exceptions)
 
+# GeneralsX @bugfix dx8wasm - thread stacks. Emscripten's default STACK_SIZE is 64 KB, and every
+# pthread inherits it (DEFAULT_PTHREAD_STACK_SIZE=0), including the PROXY_TO_PTHREAD thread the
+# whole engine runs on. The engine was written for Windows' 1 MB default: one function alone,
+# PathfindZoneManager::calculateZones (map load and every zone rebuild), takes a 144 KB frame.
+# wasm has no guard page and release builds no stack check, so each such call silently wrote about
+# 80 KB past the end of the stack into whatever memory lay below it. Found with
+# STACK_OVERFLOW_CHECK=2 on an -aivsai match. 1 MB matches Windows and upstream's own wasm build;
+# sanitizer builds need more because ASan pads every stack frame with redzones.
+if(RTS_BUILD_OPTION_ASAN)
+  set(GX_STACK_SIZE 4194304)
+else()
+  set(GX_STACK_SIZE 1048576)
+endif()
+add_link_options(-sSTACK_SIZE=${GX_STACK_SIZE})
+
 # WebGL2/GLES3: dx8wasm renders through a WebGL2 context. main() runs on the
 # PROXY_TO_PTHREAD worker, so the canvas is transferred to that worker
 # (OffscreenCanvas). The worker owns the canvas + its requestAnimationFrame, which
