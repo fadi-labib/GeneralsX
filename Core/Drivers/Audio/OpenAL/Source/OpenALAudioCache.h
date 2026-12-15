@@ -28,6 +28,8 @@
 #include "OpenALAudioManager.h"
 #include "VideoDevice/FFmpeg/FFmpegFile.h"
 
+#include <vector>
+
 #include <mutex>
 #include <unordered_map>
 
@@ -131,9 +133,16 @@ protected:
 	// FFmpeg related
 	Bool decodeFFmpeg(OpenAudioFile* fileToDecode);
 
+	// GeneralsX @bugfix fadi-labib 15/12/2026 alDeleteBuffers fails (AL_INVALID_OPERATION) while a
+	// source still has the buffer attached, and the buffer then lives for ever. Buffers whose delete
+	// was refused are kept here and retried until it succeeds.
+	void deleteBuffer(ALuint buffer);
+	void retryDeferredDeletes();
+
 	OpenFilesHash m_openFiles;
 	UnsignedInt m_currentlyUsedSize;
 	UnsignedInt m_maxSize;
+	std::vector<ALuint> m_deferredDeletes;
 };
 
 } // namespace OpenAL
