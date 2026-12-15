@@ -87,6 +87,43 @@ OpenALAudioFileCache::~OpenALAudioFileCache()
 		// Don't erase it from the map, cause it makes this whole process way more complicated, and 
 		// we're about to go away anyways.
 	}
+	retryDeferredDeletes();
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @bugfix fadi-labib 15/12/2026 A finished sample drops m_openCount to 0 while the source
+// that played it can still have the buffer attached; when the cache then evicts the entry,
+// alDeleteBuffers is refused with AL_INVALID_OPERATION and nothing checked it, so every eviction of
+// a recently played sound leaked its decoded PCM (Emscripten's OpenAL keeps it as a Web Audio
+// AudioBuffer: ~40 MB per skirmish in the browser build). Remember refused deletes and retry them.
+void OpenALAudioFileCache::deleteBuffer(ALuint buffer)
+{
+	if (!buffer) {
+		return;
+	}
+	alGetError();
+	alDeleteBuffers(1, &buffer);
+	if (alGetError() != AL_NO_ERROR) {
+		m_deferredDeletes.push_back(buffer);
+	}
+}
+
+void OpenALAudioFileCache::retryDeferredDeletes()
+{
+	if (m_deferredDeletes.empty()) {
+		return;
+	}
+	std::vector<ALuint> stillAttached;
+	for (ALuint buffer : m_deferredDeletes) {
+		alGetError();
+		alDeleteBuffers(1, &buffer);
+		const ALenum err = alGetError();
+		// AL_INVALID_NAME: already gone (e.g. the context was torn down); nothing left to free.
+		if (err == AL_INVALID_OPERATION) {
+			stillAttached.push_back(buffer);
+		}
+	}
+	m_deferredDeletes.swap(stillAttached);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -131,6 +168,9 @@ ALuint OpenALAudioFileCache::getBufferForFile(const OpenFileInfo &fileInfo)
 		++it->second.m_openCount;
 		return it->second.m_buffer;
 	}
+
+	// A new buffer is about to be created: first free any whose earlier delete was refused.
+	retryDeferredDeletes();
 
 	// Couldn't find the file, so actually open it.
 	File* file = TheFileSystem->openFile(strToFind.str());
@@ -240,8 +280,8 @@ void OpenALAudioFileCache::releaseOpenAudioFile(OpenAudioFile* fileToRelease)
 
 	if (fileToRelease->m_buffer)
 	{
-		// Free the OpenAL buffer
-		alDeleteBuffers(1, &fileToRelease->m_buffer);
+		// Free the OpenAL buffer (deferred if a source still holds it)
+		deleteBuffer(fileToRelease->m_buffer);
 	}
 	fileToRelease->m_ffmpegFile = NULL;
 	fileToRelease->m_buffer = 0;
