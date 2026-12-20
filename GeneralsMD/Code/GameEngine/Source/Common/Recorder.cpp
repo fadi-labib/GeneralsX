@@ -27,6 +27,8 @@
 #include <emscripten.h>  // dx8wasm: flush the IDBFS user-data mount when a replay is closed
 #include <dx8wasm/telemetry.h>
 #include "GameLogic/DatasetDump.h"
+#include "GameLogic/VictoryConditions.h"
+#include "Common/ScoreKeeper.h"
 #endif
 
 #include "Common/Recorder.h"
@@ -725,7 +727,64 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
  * This will stop the current recording session and close the file. This should always be called at the end of
  * every game.
  */
+#ifdef __EMSCRIPTEN__
+// GeneralsX @build dx8wasm - match result for the web page's anonymous field data (web/dataset.js
+// window.gxMatchResult). One JSON object per game slot that has a player ("player%d" is the name
+// GameLogic::startNewGame gives the player of slot %d; only occupied slots, human or AI, get one):
+// outcome and the score keeper's totals, clamped to 0..1e7. Numbers and the outcome only: no names.
+// The page re-validates it against the replay's own slot list and attaches it to that replay's
+// sidecar, or drops it.
+static Int gxClampCount(Int v) { return v < 0 ? 0 : (v > 10000000 ? 10000000 : v); }
+static void gxReportMatchResult()
+{
+	if (ThePlayerList == nullptr || TheNameKeyGenerator == nullptr)
+		return;
+	char json[2048];
+	Int len = snprintf(json, sizeof(json), "{\"slots\":[");
+	Int count = 0;
+	AsciiString name;
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
+		name.format("player%d", i);
+		Player *p = ThePlayerList->findPlayerWithNameKey(TheNameKeyGenerator->nameToKey(name));
+		if (p == nullptr)
+			continue;
+		const char *outcome = "none";
+		if (TheVictoryConditions != nullptr)
+		{
+			if (TheVictoryConditions->hasAchievedVictory(p))
+				outcome = "won";
+			else if (TheVictoryConditions->hasBeenDefeated(p))
+				outcome = "lost";
+		}
+		ScoreKeeper *sk = p->getScoreKeeper();
+		Int n = snprintf(json + len, sizeof(json) - len,
+			"%s{\"slot\":%d,\"outcome\":\"%s\",\"unitsBuilt\":%d,\"unitsLost\":%d,\"unitsDestroyed\":%d,"
+			"\"buildingsBuilt\":%d,\"buildingsLost\":%d,\"buildingsDestroyed\":%d,\"moneyEarned\":%d,\"moneySpent\":%d}",
+			count ? "," : "", i, outcome,
+			gxClampCount(sk->getTotalUnitsBuilt()), gxClampCount(sk->getTotalUnitsLost()), gxClampCount(sk->getTotalUnitsDestroyed()),
+			gxClampCount(sk->getTotalBuildingsBuilt()), gxClampCount(sk->getTotalBuildingsLost()), gxClampCount(sk->getTotalBuildingsDestroyed()),
+			gxClampCount(sk->getTotalMoneyEarned()), gxClampCount(sk->getTotalMoneySpent()));
+		if (n < 0 || n >= (Int)sizeof(json) - len - 3)
+			return;   // cannot happen with 8 slots of bounded numbers; never send a cut-off object
+		len += n;
+		++count;
+	}
+	if (count == 0)
+		return;   // not a skirmish/multiplayer slot game: nothing to report
+	snprintf(json + len, sizeof(json) - len, "]}");
+	MAIN_THREAD_EM_ASM({ if (typeof gxMatchResult === 'function') gxMatchResult(UTF8ToString($0)); }, json);
+}
+#endif
+
 void RecorderClass::stopRecording() {
+#ifdef __EMSCRIPTEN__
+	// GeneralsX @build dx8wasm - report the match result while the players still exist, only for a
+	// match being recorded (never in playback or simulation), before the replay is closed and
+	// gxFlushUserData() below hands it to the page.
+	if (m_mode == RECORDERMODETYPE_RECORD && m_file != nullptr)
+		gxReportMatchResult();
+#endif
 	logGameEnd();
 	if (TheNetwork)
 	{
