@@ -616,6 +616,17 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	if (checkEnablePostProcessing)
 		GadgetCheckBoxSetChecked(checkEnablePostProcessing, TheGlobalData->m_enablePostProcessing);
 
+#if defined(__EMSCRIPTEN__) && !defined(SAGE_USE_WEBGPU)
+	// GeneralsX @build dx8wasm - the WebGL2 device refuses every CreatePixelShader, so W3DPostProcess never
+	// runs and this box would do nothing. Hidden before captureTabChildren(), which keeps it hidden when the
+	// tab scrolls; the stored value is left as it is. Advanced shadows and lighting need no shaders and stay.
+	if (checkEnablePostProcessing)
+	{
+		checkEnablePostProcessing->winHide(TRUE);
+		checkEnablePostProcessing->winEnable(FALSE);
+	}
+#endif
+
 #ifdef __APPLE__
 	if (checkCommandDragScroll)
 		GadgetCheckBoxSetChecked(checkCommandDragScroll, TheGlobalData->m_useCommandDragScroll);
