@@ -724,7 +724,7 @@ static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, 
 // wasm_engine_frame (GameEngine.cpp), which IS the correct worker thread.
 //
 // Why the apply is NOT simply the Options menu's resolution sequence (the 2026-08-28 pass-3
-// regression, docs/RESULTS-2026-08-28-fullscreen-native-resolution-findings.md): OptionsMenu.cpp
+// regression, docs/archive/RESULTS-2026-08-28-fullscreen-native-resolution-findings.md): OptionsMenu.cpp
 // runs setDisplayMode + TheShell->recreateWindowLayouts() + TheInGameUI->recreateControlBar(),
 // and that sequence is only ever reachable from the top-level main menu -- in a match the
 // resolution combo is disabled (OptionsMenu.cpp, `comboBoxResolution->winEnable(FALSE)`), and
