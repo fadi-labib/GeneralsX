@@ -548,6 +548,7 @@ Object *AIPlayer::buildStructureNow(const ThingTemplate *bldgPlan, BuildListInfo
 Object *AIPlayer::buildStructureWithDozer(const ThingTemplate *bldgPlan, BuildListInfo *info)
 {
 	// Find a dozer.
+	DatasetStepTimer timer(bldgPlan->getName().str());
 	Object *dozer = findDozer(info->getLocation());
 	if (dozer==nullptr) {
 		return nullptr;
@@ -650,6 +651,7 @@ Object *AIPlayer::buildStructureWithDozer(const ThingTemplate *bldgPlan, BuildLi
 	}
 
 	TheTerrainVisual->removeAllBibs();	// isLocationLegalToBuild adds bib feedback, turn it off.  jba.
+	timer.step("place");
 	if (!TheAI->pathfinder()->clientSafeQuickDoesPathExist(dozer->getAI()->getLocomotorSet(),
 		dozer->getPosition(), &pos)) {
 		AsciiString bldgName = bldgPlan->getName();
@@ -658,11 +660,13 @@ Object *AIPlayer::buildStructureWithDozer(const ThingTemplate *bldgPlan, BuildLi
 		dozer->setPosition(&pos);
 	}
 
+	timer.step("path");
 	Object *bldg = TheBuildAssistant->buildObjectNow( dozer,
 																						bldgPlan,
 																						&pos,
 																						angle,
 																						m_player );
+	timer.step("create");
 
 
 
@@ -4988,8 +4992,10 @@ void AIPlayer::doAdaptiveEconomy()
 		return;
 	m_expansionTimer = 15 * LOGICFRAMES_PER_SECOND;
 
+	DatasetStepTimer timer( "maverickEconomy" );
 	if( !m_influence.isBuilt() )
 		rebuildInfluence();
+	timer.step( "influence" );
 
 	// GeneralsX @feature fbraz3 01/12/2026 Actively build China Speaker/Propaganda Towers near production/choke hubs
 	if( m_baseCenterSet && m_player->getMoney()->countMoney() >= 800 )
@@ -5006,6 +5012,7 @@ void AIPlayer::doAdaptiveEconomy()
 			}
 		}
 
+		timer.step( "speakerScan" );
 		if( speakerTmpl != nullptr )
 		{
 			Int speakerCount = 0;
@@ -5069,6 +5076,7 @@ void AIPlayer::doAdaptiveEconomy()
 
 	// GeneralsX @feature fbraz3 01/12/2026 Rebuild destroyed Command Center anywhere safe, or build a 2nd CC when wealthy
 	Bool savingForCC = FALSE;
+	timer.step( "speaker" );
 	{
 		const ThingTemplate *ccTmpl = nullptr;
 		for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate() )
@@ -5080,6 +5088,7 @@ void AIPlayer::doAdaptiveEconomy()
 			}
 		}
 
+		timer.step( "ccScan" );
 		if( ccTmpl != nullptr )
 		{
 			Int ccCount = 0;
@@ -5221,6 +5230,7 @@ void AIPlayer::doAdaptiveEconomy()
 			}
 		}
 	}
+	timer.step( "cc" );
 	if( savingForCC )
 		return;
 
@@ -5296,6 +5306,7 @@ void AIPlayer::doAdaptiveEconomy()
 				}
 			}
 
+			timer.step( "defenseScan" );
 			Object *dozer = findDozer( unprotectedSupply->getPosition() );
 			if( defTmpl != nullptr && dozer != nullptr && TheBuildAssistant->canMakeUnit( dozer, defTmpl ) == CANMAKE_OK )
 			{
@@ -5340,6 +5351,8 @@ void AIPlayer::doAdaptiveEconomy()
 			}
 		}
 	}
+
+	timer.step( "defense" );
 
 	// GeneralsX @feature fbraz3 02/12/2026 Build forward War Factory / Arms Dealer at safe distant expansions when wealthy
 	if( m_baseCenterSet && m_player->getMoney()->countMoney() >= 3500 )
@@ -5446,6 +5459,8 @@ void AIPlayer::doAdaptiveEconomy()
 		}
 	}
 
+	timer.step( "forward" );
+
 	// GeneralsX @feature fbraz3 01/12/2026 Inject missing support/siege units (healer / detector / siege / transport passengers) and pro faction upgrades
 	if( m_player->getMoney()->countMoney() >= 900 && !scoutInQueue() )
 	{
@@ -5550,6 +5565,7 @@ void AIPlayer::doAdaptiveEconomy()
 		}
 	}
 
+	timer.step( "support" );
 	if( TheUpgradeCenter != nullptr && m_player->getMoney()->countMoney() >= 1000 )
 	{
 		static const char *const kProUpgrades[] = {
@@ -5590,6 +5606,7 @@ void AIPlayer::doAdaptiveEconomy()
 		}
 	}
 
+	timer.step( "upgrades" );
 	if( m_player->getMoney()->countMoney() < 1500 )
 		return;
 
@@ -5612,6 +5629,7 @@ void AIPlayer::doAdaptiveEconomy()
 	{
 		buildBySupplies( 1000, supplyCenterName );
 	}
+	timer.step( "supply" );
 }
 
 //----------------------------------------------------------------------------------------------------------

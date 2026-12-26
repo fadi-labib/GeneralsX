@@ -35,6 +35,21 @@ Bool DatasetDump_aiLogOn();
 void DatasetDump_aiContext(const Player* player);
 void DatasetDump_aiMessage(const char* text);
 
+// -aivsai: names the steps of an operation that can stall a frame. Reports a total above 10 ms.
+class DatasetStepTimer
+{
+public:
+	explicit DatasetStepTimer(const char* what);
+	void step(const char* name);	// the time since the last call belongs to `name`
+	~DatasetStepTimer();
+private:
+	const char* m_what;
+	double m_last;
+	double m_total;
+	Int m_len;
+	char m_text[400];
+};
+
 // -aivsai: wall-clock milliseconds of one TheGameLogic->UPDATE().
 void DatasetDump_logicFrameTime(double ms);
 

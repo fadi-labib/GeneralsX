@@ -173,6 +173,7 @@ extern void externalAddTree(Coord3D location, Real scale, Real angle, AsciiStrin
 #endif
 
 #ifdef __EMSCRIPTEN__
+#include <malloc.h>
 #include <emscripten.h>   // emscripten_get_now for the -stress logic-phase profiler
 #endif
 
@@ -2223,6 +2224,16 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			TheGameClient->preloadAssets( TheGlobalData->m_timeOfDay );
 		}
 	}
+
+#ifdef __EMSCRIPTEN__
+	if( TheGlobalData->m_wasmPreloadSides && !TheGlobalData->m_preloadAssets )
+	{
+		const double preloadStart = emscripten_get_now();
+		const double preloadHeap = (double)mallinfo().uordblks;
+		TheGameClient->preloadPlayerSides( TheGlobalData->m_timeOfDay );
+		MAIN_THREAD_EM_ASM({ console.log('[DATASET] dataset.preload ms=' + $0 + ' heap_mb=' + $1); }, emscripten_get_now() - preloadStart, ((double)mallinfo().uordblks - preloadHeap) / 1048576.0);
+	}
+#endif
 
 	//put this here somewhat randomly.
 	TheControlBar->hideCommunicator( FALSE );

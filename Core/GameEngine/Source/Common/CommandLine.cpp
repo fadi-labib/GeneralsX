@@ -918,6 +918,13 @@ Int parseAILog(char *args[], int)
 	return 1;
 }
 
+// -preloadsides: load the models of the factions in the match on the loading screen (GameLogic::startNewGame).
+Int parsePreloadSides(char *args[], int)
+{
+	TheWritableGlobalData->m_wasmPreloadSides = TRUE;
+	return 1;
+}
+
 // -logicbatch N: under -aivsai, run N logic frames per rendered frame. Nobody watches these matches and
 // drawing is nearly all of their wall time. Results are the same: logic never reads the renderer.
 Int parseLogicBatch(char *args[], int num)
@@ -1719,6 +1726,7 @@ static CommandLineParam paramsForEngineInit[] =
 	{ "-factions", parseFactions },
 	{ "-aidiffs", parseAIDiffs },
 	{ "-ailog", parseAILog },
+	{ "-preloadsides", parsePreloadSides },
 	{ "-logicbatch", parseLogicBatch },
 	{ "-aitune", parseAITune },
 	{ "-gameseed", parseGameSeed },

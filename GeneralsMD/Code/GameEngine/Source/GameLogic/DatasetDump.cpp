@@ -178,6 +178,10 @@ UnsignedInt s_msCount = 0, s_msOver33 = 0;
 double s_msSum = 0, s_msMax = 0;
 UnsignedInt s_msMaxFrame = 0, s_msMaxObjects = 0, s_peakObjects = 0;
 
+const Int kSlowest = 10;
+double s_slowMs[kSlowest] = { 0 };
+UnsignedInt s_slowFrame[kSlowest] = { 0 };
+
 double msPercentile(double q)
 {
 	const double want = q * s_msCount;
@@ -214,11 +218,14 @@ void matchSummary()
 			sk ? sk->getTotalMoneyEarned() : 0, sk ? sk->getTotalMoneySpent() : 0, p->getRankLevel());
 		telLog("dataset.player", st);
 	}
-	char st[300];
+	char st[600];
 	snprintf(st, sizeof(st), "frames=%u mean_ms=%.2f p50_ms=%.1f p95_ms=%.1f p99_ms=%.1f max_ms=%.1f max_frame=%u max_objects=%u "
 		"peak_objects=%u over33=%u", s_msCount, s_msCount ? s_msSum / s_msCount : 0.0, msPercentile(0.5), msPercentile(0.95),
 		msPercentile(0.99), s_msMax, s_msMaxFrame, s_msMaxObjects, s_peakObjects, s_msOver33);
 	telLog("dataset.speed", st);
+	std::string slow = "list=";
+	for (Int i = 0; i < kSlowest; ++i) appendf(slow, "%s%u:%.1f", i ? "," : "", s_slowFrame[i], s_slowMs[i]);
+	telLog("dataset.slowest", slow.c_str());
 	if (s_decisions)
 	{
 		fclose(s_decisions);
@@ -868,6 +875,30 @@ void DatasetDump_aiMessage(const char* text)
 	}
 }
 
+DatasetStepTimer::DatasetStepTimer(const char* what) : m_what(what), m_last(0), m_total(0), m_len(0)
+{
+	m_text[0] = 0;
+	if (TheGlobalData->m_wasmAIvsAI) m_last = emscripten_get_now();
+}
+
+void DatasetStepTimer::step(const char* name)
+{
+	if (m_last == 0) return;
+	const double now = emscripten_get_now();
+	if (m_len < (Int)sizeof(m_text) - 1)
+		m_len += snprintf(m_text + m_len, sizeof(m_text) - m_len, " %s=%.1f", name, now - m_last);
+	m_total += now - m_last;
+	m_last = now;
+}
+
+DatasetStepTimer::~DatasetStepTimer()
+{
+	if (m_last == 0 || m_total < 10.0) return;
+	char st[600];
+	snprintf(st, sizeof(st), "frame=%u what=%s total=%.1f%s", TheGameLogic->getFrame(), m_what, m_total, m_text);
+	telLog("dataset.slow", st);
+}
+
 void DatasetDump_logicFrameTime(double ms)
 {
 	if (s_matchEnded || !TheGameLogic || !TheGameLogic->isInGame()) return;
@@ -878,6 +909,15 @@ void DatasetDump_logicFrameTime(double ms)
 	++s_msCount;
 	s_msSum += ms;
 	if (ms > 33.3) ++s_msOver33;
+	// The ten slowest frames, slowest first.
+	for (Int i = 0; i < kSlowest; ++i)
+	{
+		if (ms <= s_slowMs[i]) continue;
+		for (Int k = kSlowest - 1; k > i; --k) { s_slowMs[k] = s_slowMs[k - 1]; s_slowFrame[k] = s_slowFrame[k - 1]; }
+		s_slowMs[i] = ms;
+		s_slowFrame[i] = frame;
+		break;
+	}
 	if (frame % 150 == 0 || ms > s_msMax)
 	{
 		const UnsignedInt n = TheGameLogic->getObjectCount();

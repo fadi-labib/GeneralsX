@@ -145,6 +145,7 @@ public:
 	virtual void releaseShadows();	///< frees all shadow resources used by this module - used by Options screen.
 	virtual void allocateShadows(); ///< create shadow resources if not already present. Used by Options screen.
 
+  void preloadPlayerSides( TimeOfDay timeOfDay );		///< preloadAssets, only for the factions of the players in this match
   virtual void preloadAssets( TimeOfDay timeOfDay );									///< preload assets
 
 	virtual Drawable *getDrawableList() { return m_drawableList; }

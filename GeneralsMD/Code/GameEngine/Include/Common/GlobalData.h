@@ -422,6 +422,7 @@ public:
 	AsciiString m_wasmSlotFaction[2];		///< -factions A,B: PlayerTemplate names for -file skirmish slots 0 and 1. Empty => FactionAmerica / FactionChina (unchanged default).
 	Int m_wasmSlotAIDifficulty[2];			///< -aidiffs a,b: per-slot AI level under -aivsai (0=easy,1=med,2=hard,3=maverick). -1 => the -aidifficulty level.
 	Bool m_wasmAILog;						///< -ailog: under -aivsai, write the AI's decisions to /tmp/gxdataset/decisions.ndjson.
+	Bool m_wasmPreloadSides;				///< -preloadsides: at map start, load the models of the KINDOF_PRELOAD things of every faction in the match. Without it each one loads when first built and stalls that frame.
 	Int m_wasmLogicBatch;					///< -logicbatch N: under -aivsai, logic frames per rendered frame. Default 1.
 	AsciiString m_wasmSlotAITune[2];		///< -aitune SLOT:Key=Value,...: under -aivsai, per-slot overrides of AIData rates (docs/DATASET.md). Empty => AIData.ini values.
 	Int m_wasmGameSeed;						///< -gameseed N: skirmish game seed for the -file skirmish. -1 => 1 (unchanged default).
