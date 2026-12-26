@@ -56,6 +56,7 @@
 #include "GameLogic/ScriptActions.h"
 #include "GameLogic/ScriptConditions.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameLogic/DatasetDump.h"
 #include "GameLogic/SidesList.h"
 
 
@@ -8543,6 +8544,9 @@ void ScriptEngine::AppendDebugMessage(const AsciiString& strToAdd, Bool forcePau
 {
 #ifdef INTENSE_DEBUG
 	DEBUG_LOG(("-SCRIPT- %d %s", TheGameLogic->getFrame(), strToAdd.str()));
+#endif
+#ifdef __EMSCRIPTEN__
+	DatasetDump_aiMessage(strToAdd.str());	// -ailog; returns at once without the flag
 #endif
 	typedef void (*funcptr)(const char*);
 	if (!st_DebugDLL) {

@@ -6,6 +6,37 @@
 #include "Lib/BaseType.h"
 
 class GameMessage;
+class Player;
+
+// The AIData rates a skirmish AI paces itself with. aiRates() returns the AIData.ini values for every
+// player, except a slot given -aitune in an -aivsai match: that is how a tuned AI can play the stock
+// one, since AIData itself is one object shared by all players. Types match TAiData exactly, so
+// without the flag the arithmetic (and every replay CRC) is unchanged.
+struct AiRates
+{
+	Real m_structureSeconds;
+	Real m_teamSecondsOverride;		// < 0 = not tuned (the AI keeps AIPlayer::m_teamSeconds, which scripts may set)
+	Int m_resourcesWealthy;
+	Int m_resourcesPoor;
+	Real m_structuresWealthyMod;
+	Real m_teamWealthyMod;
+	Real m_structuresPoorMod;
+	Real m_teamPoorMod;
+	Real m_teamResourcesToBuild;
+	Int m_rebuildDelaySeconds;
+	Real m_supplyCenterSafeRadius;
+	Real m_maxRecruitDistance;
+	Real m_skirmishBaseDefenseExtraDistance;
+};
+AiRates aiRates(const Player* player);
+
+// -ailog: decisions of the AI players, one JSON object per line.
+Bool DatasetDump_aiLogOn();
+void DatasetDump_aiContext(const Player* player);
+void DatasetDump_aiMessage(const char* text);
+
+// -aivsai: wall-clock milliseconds of one TheGameLogic->UPDATE().
+void DatasetDump_logicFrameTime(double ms);
 
 // Called once after every TheGameLogic->UPDATE() (GameEngine::update): writes -statedump records
 // during replay playback.

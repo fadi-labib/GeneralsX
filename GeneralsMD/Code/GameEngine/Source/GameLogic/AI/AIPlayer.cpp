@@ -64,6 +64,7 @@
 #include "GameLogic/Weapon.h"
 #include "GameLogic/Module/UpdateModule.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameLogic/DatasetDump.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/RebuildHoleBehavior.h"
 #include "GameLogic/Module/SupplyTruckAIUpdate.h"
@@ -721,6 +722,11 @@ Object *AIPlayer::buildStructureWithDozer(const ThingTemplate *bldgPlan, BuildLi
 		info->setObjectID( bldg->getID() );
 		info->setObjectTimestamp( TheGameLogic->getFrame()+1 );	// Has to be non-zero, so add 1.
 		info->setUnderConstruction(true);
+		if (DatasetDump_aiLogOn()) {
+			AsciiString bldgMsg = "build structure ";
+			bldgMsg.concat(bldgPlan->getName());
+			DatasetDump_aiMessage(bldgMsg.str());
+		}
 
 		if (TheGlobalData->m_debugAI) {
 			AsciiString bldgName = bldgPlan->getName();
@@ -806,7 +812,7 @@ void AIPlayer::processBaseBuilding()
 			if (info->getObjectID()==INVALID_ID && info->getObjectTimestamp()>0) {
 				// this object was built at some time, and got destroyed at or near objectTimestamp.
 				// Wait a few seconds before initiating a rebuild.
-				if (info->getObjectTimestamp()+TheAI->getAiData()->m_rebuildDelaySeconds*LOGICFRAMES_PER_SECOND > TheGameLogic->getFrame()) {
+				if (info->getObjectTimestamp()+aiRates(m_player).m_rebuildDelaySeconds*LOGICFRAMES_PER_SECOND > TheGameLogic->getFrame()) {
 					continue;
 				}	else {
 					DEBUG_LOG(("Enabling rebuild for %s", info->getTemplateName().str()));
@@ -832,11 +838,11 @@ void AIPlayer::processBaseBuilding()
 						info->decrementNumRebuilds();
 
 						m_readyToBuildStructure = false;
-						m_structureTimer = TheAI->getAiData()->m_structureSeconds*static_cast<float>(LOGICFRAMES_PER_SECOND);
-						if (m_player->getMoney()->countMoney() < TheAI->getAiData()->m_resourcesPoor) {
-							m_structureTimer = m_structureTimer/TheAI->getAiData()->m_structuresPoorMod;
-						}	else if (m_player->getMoney()->countMoney() > TheAI->getAiData()->m_resourcesWealthy) {
-							m_structureTimer = m_structureTimer/TheAI->getAiData()->m_structuresWealthyMod;
+						m_structureTimer = aiRates(m_player).m_structureSeconds*static_cast<float>(LOGICFRAMES_PER_SECOND);
+						if (m_player->getMoney()->countMoney() < aiRates(m_player).m_resourcesPoor) {
+							m_structureTimer = m_structureTimer/aiRates(m_player).m_structuresPoorMod;
+						}	else if (m_player->getMoney()->countMoney() > aiRates(m_player).m_resourcesWealthy) {
+							m_structureTimer = m_structureTimer/aiRates(m_player).m_structuresWealthyMod;
 						}
 						m_frameLastBuildingBuilt = TheGameLogic->getFrame();
 						// only build one building per delay loop
@@ -868,11 +874,11 @@ void AIPlayer::processBaseBuilding()
 								info->decrementNumRebuilds();
 
 								m_readyToBuildStructure = false;
-								m_structureTimer = TheAI->getAiData()->m_structureSeconds*LOGICFRAMES_PER_SECOND;
-								if (m_player->getMoney()->countMoney() < TheAI->getAiData()->m_resourcesPoor) {
-									m_structureTimer = m_structureTimer/TheAI->getAiData()->m_structuresPoorMod;
-								}	else if (m_player->getMoney()->countMoney() > TheAI->getAiData()->m_resourcesWealthy) {
-									m_structureTimer = m_structureTimer/TheAI->getAiData()->m_structuresWealthyMod;
+								m_structureTimer = aiRates(m_player).m_structureSeconds*LOGICFRAMES_PER_SECOND;
+								if (m_player->getMoney()->countMoney() < aiRates(m_player).m_resourcesPoor) {
+									m_structureTimer = m_structureTimer/aiRates(m_player).m_structuresPoorMod;
+								}	else if (m_player->getMoney()->countMoney() > aiRates(m_player).m_resourcesWealthy) {
+									m_structureTimer = m_structureTimer/aiRates(m_player).m_structuresWealthyMod;
 								}
 								m_frameLastBuildingBuilt = TheGameLogic->getFrame();
 								// only build one building per delay loop
@@ -1045,7 +1051,7 @@ Bool AIPlayer::isLocationSafe(const Coord3D *pos, const ThingTemplate *tthing )
 	if (tthing == nullptr) return 0;
 
 	// See if we have enemies.
-	Real radius = TheAI->getAiData()->m_supplyCenterSafeRadius;
+	Real radius = aiRates(m_player).m_supplyCenterSafeRadius;
 	radius += tthing->getTemplateGeometryInfo().getBoundingCircleRadius();
 
 	// only consider enemies.
@@ -1646,7 +1652,7 @@ Bool AIPlayer::isPossibleToBuildTeam( TeamPrototype *proto, Bool requireIdleFact
 			cost += thingCost * ((unitInfo[i].maxUnits+unitInfo[i].minUnits)/2.0f);
 		}
 	}
-	cost *= TheAI->getAiData()->m_teamResourcesToBuild;
+	cost *= aiRates(m_player).m_teamResourcesToBuild;
 	if (m_player->getMoney()->countMoney() < cost)	{
 		notEnoughMoney = true;
 		return false; // too expensive
@@ -1791,7 +1797,7 @@ Bool AIPlayer::selectTeamToReinforce( Int minPriority )
 		{
 			origin = *curTeam->getFirstItemIn_TeamMemberList()->getPosition();
 		}
-		Object *unit = curTeam->tryToRecruit(curThing, &origin, TheAI->getAiData()->m_maxRecruitDistance);
+		Object *unit = curTeam->tryToRecruit(curThing, &origin, aiRates(m_player).m_maxRecruitDistance);
 		if (unit)
 		{
 			order->m_numCompleted = 1;
@@ -2102,6 +2108,17 @@ Bool AIPlayer::selectTeamToBuild()
 		}
 	}
 	if (teamProto) {
+		if (DatasetDump_aiLogOn()) {
+			// What it could have built at this priority, so a pick can be judged against its alternatives.
+			AsciiString pick = "pick team ";
+			pick.concat(teamProto->getName());
+			pick.concat(" from");
+			for (t = candidateList.begin(); t != candidateList.end(); ++t) {
+				pick.concat(" ");
+				pick.concat((*t)->getName());
+			}
+			DatasetDump_aiMessage(pick.str());
+		}
 		if (!teamProto->getTemplateInfo()->m_hasHomeLocation && !isSkirmishAI()) {
 			AsciiString teamStr = "Error : team '";
 			teamStr.concat(teamProto->getName());
@@ -2111,11 +2128,12 @@ Bool AIPlayer::selectTeamToBuild()
 		// Build it at low priority, as we have selected it automagically.
 		buildSpecificAITeam(teamProto, false);
 		m_readyToBuildTeam = false;
-		m_teamTimer = m_teamSeconds*LOGICFRAMES_PER_SECOND;
-		if (m_player->getMoney()->countMoney() < TheAI->getAiData()->m_resourcesPoor) {
-			m_teamTimer = m_teamTimer/TheAI->getAiData()->m_teamPoorMod;
-		}	else if (m_player->getMoney()->countMoney() > TheAI->getAiData()->m_resourcesWealthy) {
-			m_teamTimer = m_teamTimer/TheAI->getAiData()->m_teamWealthyMod;
+		const Real tunedTeamSeconds = aiRates(m_player).m_teamSecondsOverride;	// -aitune only; < 0 = not set
+		m_teamTimer = tunedTeamSeconds >= 0.0f ? REAL_TO_INT(tunedTeamSeconds*LOGICFRAMES_PER_SECOND) : m_teamSeconds*LOGICFRAMES_PER_SECOND;
+		if (m_player->getMoney()->countMoney() < aiRates(m_player).m_resourcesPoor) {
+			m_teamTimer = m_teamTimer/aiRates(m_player).m_teamPoorMod;
+		}	else if (m_player->getMoney()->countMoney() > aiRates(m_player).m_resourcesWealthy) {
+			m_teamTimer = m_teamTimer/aiRates(m_player).m_teamWealthyMod;
 		}
 		return true;
 	}
@@ -3091,7 +3109,7 @@ void AIPlayer::queueUnits()
 			}
 			while (order->isWaitingToBuild()) {
 
-				Object *unit = team->m_team->tryToRecruit(order->m_thing, &home, TheAI->getAiData()->m_maxRecruitDistance);
+				Object *unit = team->m_team->tryToRecruit(order->m_thing, &home, aiRates(m_player).m_maxRecruitDistance);
 				if (unit)
 				{
 					order->m_numCompleted++;
@@ -3447,6 +3465,7 @@ void AIPlayer::doUpgradesAndSkills()
 void AIPlayer::update()
 {
 	//USE_PERF_TIMER(AIPlayer_update)
+	DatasetDump_aiContext(m_player);	// -ailog: whose decisions the messages below are
 
 	doBaseBuilding();		// See if it's time to build another building.
 

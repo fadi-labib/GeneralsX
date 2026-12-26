@@ -56,6 +56,7 @@
 #include "GameLogic/Module/UpdateModule.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameLogic/DatasetDump.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameClient/TerrainVisual.h"
 
@@ -188,7 +189,7 @@ void AISkirmishPlayer::processBaseBuilding()
 			if (info->getObjectID()==INVALID_ID && info->getObjectTimestamp()>0) {
 				// this object was built at some time, and got destroyed at or near objectTimestamp.
 				// Wait a few seconds before initiating a rebuild.
-				if (info->getObjectTimestamp()+TheAI->getAiData()->m_rebuildDelaySeconds*LOGICFRAMES_PER_SECOND > TheGameLogic->getFrame()) {
+				if (info->getObjectTimestamp()+aiRates(m_player).m_rebuildDelaySeconds*LOGICFRAMES_PER_SECOND > TheGameLogic->getFrame()) {
 					continue;
 				}	else {
 					DEBUG_LOG(("Enabling rebuild for %s", info->getTemplateName().str()));
@@ -264,11 +265,11 @@ void AISkirmishPlayer::processBaseBuilding()
 				bldgInfo->decrementNumRebuilds();
 
 				m_readyToBuildStructure = false;
-				m_structureTimer = TheAI->getAiData()->m_structureSeconds*static_cast<float>(LOGICFRAMES_PER_SECOND);
-				if (m_player->getMoney()->countMoney() < TheAI->getAiData()->m_resourcesPoor) {
-					m_structureTimer = m_structureTimer/TheAI->getAiData()->m_structuresPoorMod;
-				}	else if (m_player->getMoney()->countMoney() > TheAI->getAiData()->m_resourcesWealthy) {
-					m_structureTimer = m_structureTimer/TheAI->getAiData()->m_structuresWealthyMod;
+				m_structureTimer = aiRates(m_player).m_structureSeconds*static_cast<float>(LOGICFRAMES_PER_SECOND);
+				if (m_player->getMoney()->countMoney() < aiRates(m_player).m_resourcesPoor) {
+					m_structureTimer = m_structureTimer/aiRates(m_player).m_structuresPoorMod;
+				}	else if (m_player->getMoney()->countMoney() > aiRates(m_player).m_resourcesWealthy) {
+					m_structureTimer = m_structureTimer/aiRates(m_player).m_structuresWealthyMod;
 				}
 				m_frameLastBuildingBuilt = TheGameLogic->getFrame();
 				// only build one building per delay loop
@@ -299,11 +300,11 @@ void AISkirmishPlayer::processBaseBuilding()
 						bldgInfo->decrementNumRebuilds();
 
 						m_readyToBuildStructure = false;
-						m_structureTimer = TheAI->getAiData()->m_structureSeconds*LOGICFRAMES_PER_SECOND;
-						if (m_player->getMoney()->countMoney() < TheAI->getAiData()->m_resourcesPoor) {
-							m_structureTimer = m_structureTimer/TheAI->getAiData()->m_structuresPoorMod;
-						}	else if (m_player->getMoney()->countMoney() > TheAI->getAiData()->m_resourcesWealthy) {
-							m_structureTimer = m_structureTimer/TheAI->getAiData()->m_structuresWealthyMod;
+						m_structureTimer = aiRates(m_player).m_structureSeconds*LOGICFRAMES_PER_SECOND;
+						if (m_player->getMoney()->countMoney() < aiRates(m_player).m_resourcesPoor) {
+							m_structureTimer = m_structureTimer/aiRates(m_player).m_structuresPoorMod;
+						}	else if (m_player->getMoney()->countMoney() > aiRates(m_player).m_resourcesWealthy) {
+							m_structureTimer = m_structureTimer/aiRates(m_player).m_structuresWealthyMod;
 						}
 						m_frameLastBuildingBuilt = TheGameLogic->getFrame();
 					}
@@ -655,7 +656,7 @@ void AISkirmishPlayer::buildAIBaseDefenseStructure(const AsciiString &thingName,
 		offset.y = goalPos.y-m_baseCenter.y;
 		offset.normalize();
 		Real defenseDistance = m_baseRadius;
-		defenseDistance += TheAI->getAiData()->m_skirmishBaseDefenseExtraDistance;
+		defenseDistance += aiRates(m_player).m_skirmishBaseDefenseExtraDistance;
 		offset.x *= defenseDistance;
 		offset.y *= defenseDistance;
 

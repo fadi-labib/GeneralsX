@@ -420,7 +420,10 @@ public:
 	// flags is unchanged. See generals-dx8wasm docs/DATASET.md.
 	Bool m_wasmAIvsAI;						///< -aivsai: the -file skirmish puts a skirmish AI in slot 0 too (no human), runs logic as fast as rendering allows, and ends the match (exitGame) when a side is defeated or -maxframes is reached.
 	AsciiString m_wasmSlotFaction[2];		///< -factions A,B: PlayerTemplate names for -file skirmish slots 0 and 1. Empty => FactionAmerica / FactionChina (unchanged default).
-	Int m_wasmSlotAIDifficulty[2];			///< -aidiffs a,b: per-slot AI level under -aivsai (0=easy,1=med,2=hard). -1 => the -aidifficulty level.
+	Int m_wasmSlotAIDifficulty[2];			///< -aidiffs a,b: per-slot AI level under -aivsai (0=easy,1=med,2=hard,3=maverick). -1 => the -aidifficulty level.
+	Bool m_wasmAILog;						///< -ailog: under -aivsai, write the AI's decisions to /tmp/gxdataset/decisions.ndjson.
+	Int m_wasmLogicBatch;					///< -logicbatch N: under -aivsai, logic frames per rendered frame. Default 1.
+	AsciiString m_wasmSlotAITune[2];		///< -aitune SLOT:Key=Value,...: under -aivsai, per-slot overrides of AIData rates (docs/DATASET.md). Empty => AIData.ini values.
 	Int m_wasmGameSeed;						///< -gameseed N: skirmish game seed for the -file skirmish. -1 => 1 (unchanged default).
 	Int m_wasmMatchMaxFrames;				///< -maxframes N: under -aivsai, end the match at logic frame N. 0 => no cap.
 	Int m_wasmStateDumpEvery;				///< -statedump K: during -replay playback, write full-information game state every K logic frames to /tmp/gxdataset/states.ndjson. 0 => off.

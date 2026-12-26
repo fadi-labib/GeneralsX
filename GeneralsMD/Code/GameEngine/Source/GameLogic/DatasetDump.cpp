@@ -40,6 +40,7 @@
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/SupplyWarehouseDockUpdate.h"
 #include "GameLogic/AIStateMachine.h"
+#include "GameLogic/AI.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
 #include "Common/NameKeyGenerator.h"
@@ -105,6 +106,130 @@ void appendJsonString(std::string& out, const char* s)
 }
 
 // ---------------------------------------------------------------------------------------------
+// -aivsai: per-slot AI rates (-aitune), decision log (-ailog) and the match summary.
+// ---------------------------------------------------------------------------------------------
+const char* const kDecisionPath = "/tmp/gxdataset/decisions.ndjson";
+const long kDecisionMaxBytes = 16L << 20;   // MEMFS lives in the page's heap: bounded, and says when it stopped
+FILE* s_decisions = nullptr;
+Bool s_decisionsClosed = FALSE;
+UnsignedInt s_decisionCount = 0;
+Int s_decisionPlayer = -1;
+
+// 0/1 for the two -aivsai slots (sides are added in slot order), -1 for anybody else.
+Int aivsaiSlot(const Player* player)
+{
+	if (!player || !ThePlayerList) return -1;
+	for (Int i = 0, slot = 0; i < ThePlayerList->getPlayerCount(); ++i)
+	{
+		Player* p = ThePlayerList->getNthPlayer(i);
+		if (!p || !p->isSkirmishAIPlayer() || !p->isPlayableSide()) continue;
+		if (p == player) return slot < 2 ? slot : -1;
+		++slot;
+	}
+	return -1;
+}
+
+struct RateKey { const char* key; Real AiRates::*real; Int AiRates::*integer; };
+const RateKey kRateKeys[] = {   // AIData.ini's own names
+	{ "StructureSeconds", &AiRates::m_structureSeconds, nullptr },
+	{ "TeamSeconds", &AiRates::m_teamSecondsOverride, nullptr },
+	{ "Wealthy", nullptr, &AiRates::m_resourcesWealthy },
+	{ "Poor", nullptr, &AiRates::m_resourcesPoor },
+	{ "StructuresWealthyRate", &AiRates::m_structuresWealthyMod, nullptr },
+	{ "TeamsWealthyRate", &AiRates::m_teamWealthyMod, nullptr },
+	{ "StructuresPoorRate", &AiRates::m_structuresPoorMod, nullptr },
+	{ "TeamsPoorRate", &AiRates::m_teamPoorMod, nullptr },
+	{ "TeamResourcesToStart", &AiRates::m_teamResourcesToBuild, nullptr },
+	{ "RebuildDelayTimeSeconds", nullptr, &AiRates::m_rebuildDelaySeconds },
+	{ "SupplyCenterSafeRadius", &AiRates::m_supplyCenterSafeRadius, nullptr },
+	{ "MaxRecruitRadius", &AiRates::m_maxRecruitDistance, nullptr },
+	{ "SkirmishBaseDefenseExtraDistance", &AiRates::m_skirmishBaseDefenseExtraDistance, nullptr },
+};
+
+void applyTune(AiRates& r, Int slot)
+{
+	static Bool s_reported[2] = { FALSE, FALSE };
+	AsciiString all = TheGlobalData->m_wasmSlotAITune[slot], item;
+	while (all.nextToken(&item, ","))
+	{
+		const char* eq = strchr(item.str(), '=');
+		const std::string key(item.str(), eq ? (size_t)(eq - item.str()) : strlen(item.str()));
+		Bool known = FALSE;
+		for (const RateKey& k : kRateKeys)
+		{
+			if (!eq || key != k.key) continue;
+			if (k.real) r.*(k.real) = (Real)atof(eq + 1); else r.*(k.integer) = atoi(eq + 1);
+			known = TRUE;
+		}
+		// Say what was applied: a typo that silently tuned nothing would look like "no effect".
+		if (!s_reported[slot])
+		{
+			char st[160];
+			snprintf(st, sizeof(st), "slot=%d %s %s", slot, item.str(), known ? "applied" : "UNKNOWN");
+			telLog(known ? "dataset.tune" : "dataset.tune_error", st);
+		}
+	}
+	s_reported[slot] = TRUE;
+}
+
+// Logic frame times in 0.1 ms buckets (last bucket = 200 ms and up), and the slowest one.
+UnsignedInt s_msHist[2001] = { 0 };
+UnsignedInt s_msCount = 0, s_msOver33 = 0;
+double s_msSum = 0, s_msMax = 0;
+UnsignedInt s_msMaxFrame = 0, s_msMaxObjects = 0, s_peakObjects = 0;
+
+double msPercentile(double q)
+{
+	const double want = q * s_msCount;
+	double seen = 0;
+	for (Int i = 0; i <= 2000; ++i) { seen += s_msHist[i]; if (seen >= want) return (i + 1) * 0.1; }
+	return 200.0;
+}
+
+// One console line per AI slot plus one for speed. Read from the console by generate-replays.mjs.
+void matchSummary()
+{
+	for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+	{
+		Player* p = ThePlayerList->getNthPlayer(i);
+		const Int slot = aivsaiSlot(p);
+		if (slot < 0) continue;
+		Int units = 0, structures = 0, worth = 0;
+		for (Object* o = TheGameLogic->getFirstObject(); o; o = o->getNextObject())
+		{
+			if (o->getControllingPlayer() != p || o->isEffectivelyDead()) continue;
+			if (o->isKindOf(KINDOF_STRUCTURE)) ++structures;
+			else if (o->isKindOf(KINDOF_CAN_ATTACK)) ++units;
+			else continue;
+			worth += o->getTemplate()->friend_getBuildCost();
+		}
+		ScoreKeeper* sk = p->getScoreKeeper();
+		char st[400];
+		snprintf(st, sizeof(st), "slot=%d player=%d defeated=%d money=%u units=%d structures=%d worth=%d built=%d lost=%d killed=%d "
+			"bbuilt=%d blost=%d bkilled=%d earned=%d spent=%d rank=%d", slot, i,
+			TheVictoryConditions && TheVictoryConditions->hasBeenDefeated(p) ? 1 : 0,
+			p->getMoney() ? p->getMoney()->countMoney() : 0, units, structures, worth,
+			sk ? sk->getTotalUnitsBuilt() : 0, sk ? sk->getTotalUnitsLost() : 0, sk ? sk->getTotalUnitsDestroyed() : 0,
+			sk ? sk->getTotalBuildingsBuilt() : 0, sk ? sk->getTotalBuildingsLost() : 0, sk ? sk->getTotalBuildingsDestroyed() : 0,
+			sk ? sk->getTotalMoneyEarned() : 0, sk ? sk->getTotalMoneySpent() : 0, p->getRankLevel());
+		telLog("dataset.player", st);
+	}
+	char st[300];
+	snprintf(st, sizeof(st), "frames=%u mean_ms=%.2f p50_ms=%.1f p95_ms=%.1f p99_ms=%.1f max_ms=%.1f max_frame=%u max_objects=%u "
+		"peak_objects=%u over33=%u", s_msCount, s_msCount ? s_msSum / s_msCount : 0.0, msPercentile(0.5), msPercentile(0.95),
+		msPercentile(0.99), s_msMax, s_msMaxFrame, s_msMaxObjects, s_peakObjects, s_msOver33);
+	telLog("dataset.speed", st);
+	if (s_decisions)
+	{
+		fclose(s_decisions);
+		s_decisions = nullptr;
+		s_decisionsClosed = TRUE;
+		snprintf(st, sizeof(st), "count=%u", s_decisionCount);
+		telLog("dataset.decisions", st);
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
 // -aivsai: end the match by itself.
 // ---------------------------------------------------------------------------------------------
 void aivsaiCheck()
@@ -162,6 +287,7 @@ void aivsaiCheck()
 	char detail[96];
 	snprintf(detail, sizeof(detail), "frame=%u reason=%s winner=%d alive=%d ais=%d",
 		frame, reason, alive == 1 ? winner : -1, alive, ais);
+	matchSummary();   // before match_end: the reader stops at that line
 	telLog("dataset.match_end", detail);
 	// Queues MSG_CLEAR_GAME_DATA; RecorderClass::updateRecord writes it and closes the replay.
 	TheGameLogic->exitGame();
@@ -680,6 +806,85 @@ void appendArg(std::string& j, const GameMessage* msg, Int i)
 	}
 }
 } // namespace
+
+AiRates aiRates(const Player* player)
+{
+	const TAiData* d = TheAI->getAiData();
+	AiRates r;
+	r.m_structureSeconds = d->m_structureSeconds;
+	r.m_teamSecondsOverride = -1.0f;
+	r.m_resourcesWealthy = d->m_resourcesWealthy;
+	r.m_resourcesPoor = d->m_resourcesPoor;
+	r.m_structuresWealthyMod = d->m_structuresWealthyMod;
+	r.m_teamWealthyMod = d->m_teamWealthyMod;
+	r.m_structuresPoorMod = d->m_structuresPoorMod;
+	r.m_teamPoorMod = d->m_teamPoorMod;
+	r.m_teamResourcesToBuild = d->m_teamResourcesToBuild;
+	r.m_rebuildDelaySeconds = d->m_rebuildDelaySeconds;
+	r.m_supplyCenterSafeRadius = d->m_supplyCenterSafeRadius;
+	r.m_maxRecruitDistance = d->m_maxRecruitDistance;
+	r.m_skirmishBaseDefenseExtraDistance = d->m_skirmishBaseDefenseExtraDistance;
+	if (TheGlobalData->m_wasmAIvsAI && !(TheGlobalData->m_wasmSlotAITune[0].isEmpty() && TheGlobalData->m_wasmSlotAITune[1].isEmpty()))
+	{
+		const Int slot = aivsaiSlot(player);
+		if (slot >= 0) applyTune(r, slot);
+	}
+	return r;
+}
+
+Bool DatasetDump_aiLogOn()
+{
+	return TheGlobalData && TheGlobalData->m_wasmAILog && TheGlobalData->m_wasmAIvsAI && !s_decisionsClosed;
+}
+
+void DatasetDump_aiContext(const Player* player)
+{
+	if (DatasetDump_aiLogOn()) s_decisionPlayer = aivsaiSlot(player);
+}
+
+void DatasetDump_aiMessage(const char* text)
+{
+	if (!DatasetDump_aiLogOn() || !TheGameLogic || !text) return;
+	if (!s_decisions)
+	{
+		mkdir(kDumpDir, 0777);
+		s_decisions = fopen(kDecisionPath, "wb");
+		if (!s_decisions) { s_decisionsClosed = TRUE; telLog("dataset.decisions_error", "cannot open decisions.ndjson"); return; }
+	}
+	std::string j;
+	// "slot" is the AI whose update ran last. Map scripts run in the same frame and also write messages,
+	// so a script's line can carry the previous AI's slot; the text names the player when it has one.
+	appendf(j, "{\"frame\":%u,\"slot\":%d,\"text\":", TheGameLogic->getFrame(), s_decisionPlayer);
+	appendJsonString(j, text);
+	j.append("}\n");
+	fwrite(j.data(), 1, j.size(), s_decisions);
+	++s_decisionCount;
+	if (ftell(s_decisions) > kDecisionMaxBytes)
+	{
+		fclose(s_decisions);
+		s_decisions = nullptr;
+		s_decisionsClosed = TRUE;
+		telLog("dataset.decisions_error", "size limit reached; later decisions are not logged");
+	}
+}
+
+void DatasetDump_logicFrameTime(double ms)
+{
+	if (s_matchEnded || !TheGameLogic || !TheGameLogic->isInGame()) return;
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	if (frame < 30) return;   // map load
+	const Int b = (Int)(ms * 10.0);
+	++s_msHist[b < 0 ? 0 : (b > 2000 ? 2000 : b)];
+	++s_msCount;
+	s_msSum += ms;
+	if (ms > 33.3) ++s_msOver33;
+	if (frame % 150 == 0 || ms > s_msMax)
+	{
+		const UnsignedInt n = TheGameLogic->getObjectCount();
+		if (n > s_peakObjects) s_peakObjects = n;
+		if (ms > s_msMax) { s_msMax = ms; s_msMaxFrame = frame; s_msMaxObjects = n; }
+	}
+}
 
 void DatasetDump_afterLogicFrame()
 {

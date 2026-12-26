@@ -994,7 +994,7 @@ void GameEngine::init()
 				{
 					const Int d = TheGlobalData->m_wasmSlotAIDifficulty[ds];
 					if (aiVsAi && d >= 0)
-						slotAIState[ds] = (d >= 2) ? SLOT_BRUTAL_AI : (d == 1) ? SLOT_MED_AI : SLOT_EASY_AI;
+						slotAIState[ds] = (d == 3) ? SLOT_MAVERICK_AI : (d >= 2) ? SLOT_BRUTAL_AI : (d == 1) ? SLOT_MED_AI : SLOT_EASY_AI;
 				}
 				if (aiVsAi)
 				{
@@ -1249,6 +1249,12 @@ Int GameEngine::getPendingOfflineLogicFrames(MAYBE_UNUSED UnsignedInt logicTimeQ
 #else	//always allow this cheat key if we're in a replay game.
 	const Bool useFastMode = TheGlobalData->m_TiVOFastMode && TheGameLogic->isInReplayGame();
 #endif
+#ifdef __EMSCRIPTEN__
+	// Dataset: -aivsai -logicbatch N. Inert without the flags.
+	if (TheGlobalData->m_wasmAIvsAI && TheGlobalData->m_wasmLogicBatch > 1 && TheGameLogic->isInGame()
+		&& !TheGameLogic->isInReplayGame() && !TheFramePacer->isGameHalted())
+		return TheGlobalData->m_wasmLogicBatch;
+#endif
 	if (getSimulationRate() == 60)
 		return TheFramePacer->takeOfflineLogicFrames(useFastMode);
 	const Int logicTimeScaleFps = TheFramePacer->getActualLogicTimeScaleFps(logicTimeQueryFlags);
@@ -1374,6 +1380,12 @@ void GameEngine::update()
 				double lt0 = emscripten_get_now();
 				{ GX_TEL_SPAN_BEGIN(); TheGameLogic->UPDATE(); GX_TEL_SPAN_END("frame.logic"); }
 				g_wasmStressLogicMs = emscripten_get_now() - lt0;
+			} else
+			if (TheGlobalData && TheGlobalData->m_wasmAIvsAI) {
+				// Dataset: time every logic frame for the match summary (slowest frames, percentiles).
+				const double at0 = emscripten_get_now();
+				{ GX_TEL_SPAN_BEGIN(); TheGameLogic->UPDATE(); GX_TEL_SPAN_END("frame.logic"); }
+				DatasetDump_logicFrameTime(emscripten_get_now() - at0);
 			} else
 #endif
 			{ GX_TEL_SPAN_BEGIN(); TheGameLogic->UPDATE(); GX_TEL_SPAN_END("frame.logic"); }
