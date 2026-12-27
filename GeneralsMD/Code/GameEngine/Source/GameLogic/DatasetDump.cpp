@@ -151,6 +151,7 @@ const RateKey kRateKeys[] = {   // AIData.ini's own names
 	{ "MavSupplySkip", nullptr, &AiRates::m_mavSupplySkip },
 	{ "MavExpandPace", nullptr, &AiRates::m_mavExpandPace },
 	{ "MavExpandSide", nullptr, &AiRates::m_mavExpandSide },
+	{ "MavRegroupPace", nullptr, &AiRates::m_mavRegroupPace },
 };
 
 void applyTune(AiRates& r, Int slot)
@@ -840,6 +841,7 @@ AiRates aiRates(const Player* player)
 	r.m_skirmishBaseDefenseExtraDistance = d->m_skirmishBaseDefenseExtraDistance;
 	r.m_mavTactics = r.m_mavWaves = r.m_mavRetreats = r.m_mavEconomy = r.m_mavSupplySkip = 1;
 	r.m_mavExpandPace = r.m_mavExpandSide = 1;
+	r.m_mavRegroupPace = 0;
 	if (TheGlobalData->m_wasmAIvsAI && !(TheGlobalData->m_wasmSlotAITune[0].isEmpty() && TheGlobalData->m_wasmSlotAITune[1].isEmpty()))
 	{
 		const Int slot = aivsaiSlot(player);
