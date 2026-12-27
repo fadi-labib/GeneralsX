@@ -740,7 +740,6 @@ set(GAMEENGINE_SRC
     Source/GameClient/GUI/GUICallbacks/Menus/DisconnectWindow.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/DownloadMenu.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/EstablishConnectionsWindow.cpp
-    Source/GameClient/GUI/GUICallbacks/Menus/GeneralsXMenu.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/GameInfoWindow.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/KeyboardOptionsMenu.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/LanGameOptionsMenu.cpp
@@ -833,7 +832,6 @@ set(GAMEENGINE_SRC
     Source/GameLogic/DatasetDump.cpp
     Source/GameLogic/AI/AIStates.cpp
     Source/GameLogic/AI/AITNGuard.cpp
-    Source/GameLogic/AI/AIInfluenceMap.cpp
     Source/GameLogic/AI/Squad.cpp
     Source/GameLogic/AI/TurretAI.cpp
 #    Source/GameLogic/Map/PolygonTrigger.cpp
@@ -1112,18 +1110,6 @@ set(GAMEENGINE_SRC
 #    Source/GameNetwork/GameSpy/Thread/ThreadUtils.cpp
 #    Source/GameNetwork/GameSpyOverlay.cpp
     Source/GameNetwork/GUIUtil.cpp
-    Include/GameNetwork/GeneralsOnline/OnlineServices_Manager.h
-    Include/GameNetwork/GeneralsOnline/OnlineServices_Auth.h
-    Include/GameNetwork/GeneralsOnline/OnlineServices_LobbyInterface.h
-    Include/GameNetwork/GeneralsOnline/OnlineServices_RoomsInterface.h
-    Include/GameNetwork/GeneralsOnline/OnlineServices_StatsInterface.h
-    Include/GameNetwork/GeneralsOnline/OnlineServices_SocialInterface.h
-    Include/GameNetwork/GeneralsOnline/NGMP_types.h
-    Include/GameNetwork/GeneralsOnline/NGMP_interfaces.h
-    Include/GameNetwork/GeneralsOnline/NGMPGame.h
-    Include/GameNetwork/GeneralsOnline/NGMP_Helpers.h
-    Include/GameNetwork/GeneralsOnline/NGMPWebSocket.h
-    Include/GameNetwork/GeneralsOnline/ngmp_curl_utils.h
 #    Source/GameNetwork/IPEnumeration.cpp
 #    Source/GameNetwork/LANAPI.cpp
 #    Source/GameNetwork/LANAPICallbacks.cpp
@@ -1144,25 +1130,7 @@ set(GAMEENGINE_SRC
 #    Source/Precompiled/PreRTS.cpp
 )
 
-if(SAGE_USE_NGMP)
-    list(APPEND GAMEENGINE_SRC
-        Source/GameNetwork/GeneralsOnline/OnlineServices_Init.cpp
-        Source/GameNetwork/GeneralsOnline/OnlineServices_Auth.cpp
-        Source/GameNetwork/GeneralsOnline/OnlineServices_Manager.cpp
-        Source/GameNetwork/GeneralsOnline/OnlineServices_WebSocket.cpp
-        Source/GameNetwork/GeneralsOnline/OnlineServices_LobbyInterface.cpp
-        Source/GameNetwork/GeneralsOnline/OnlineServices_RoomsInterface.cpp
-        Source/GameNetwork/GeneralsOnline/OnlineServices_StatsInterface.cpp
-        Source/GameNetwork/GeneralsOnline/OnlineServices_SocialInterface.cpp
-        Source/GameNetwork/GeneralsOnline/NGMPGame.cpp
-        Source/GameNetwork/GeneralsOnline/NGMP_Helpers.cpp
-        Source/GameNetwork/GeneralsOnline/NetworkMesh.cpp
-        Source/GameNetwork/GeneralsOnline/NextGenTransport.cpp
-    )
-else()
-    # GeneralsX @build dx8wasm - the online menus still reference NGMP; see NGMP_Disabled.cpp.
-    list(APPEND GAMEENGINE_SRC Source/GameNetwork/GeneralsOnline/NGMP_Disabled.cpp)
-endif()
+# GeneralsX @refactor Mr. Meeseeks 21/12/2026 NGMP / GeneralsOnline sources moved to Core/GeneralsX/Online/
 
 if(NOT SAGE_USE_GAMESPY AND NOT SAGE_USE_NGMP)
     list(FILTER GAMEENGINE_SRC EXCLUDE REGEX "/Menus/WOL")
@@ -1181,15 +1149,7 @@ target_include_directories(z_gameengine PUBLIC
     Include
 )
 if(UNIX)
-    target_include_directories(z_gameengine PUBLIC ../CompatLib/Include)
-endif()
-
-# Ensure DXVK headers are available when building on Linux
-if(NOT SAGE_USE_DX8 AND dxvk_SOURCE_DIR)
-    target_include_directories(z_gameengine PUBLIC
-        ${dxvk_SOURCE_DIR}/usr/include
-        ${dxvk_SOURCE_DIR}/usr/include/dxvk
-    )
+    target_link_libraries(z_gameengine PUBLIC corei_gx_compatlib_headers)
 endif()
 
 target_include_directories(z_gameengine PRIVATE
@@ -1198,13 +1158,15 @@ target_include_directories(z_gameengine PRIVATE
 
 target_link_libraries(z_gameengine PRIVATE
     corei_gameengine_private
+    corei_generalsx_ai_private
+    corei_gx_online_private
     zi_always
 )
 
-# UpdateChecker is now in Core/GameEngine (shared between Generals and GeneralsMD).
-
 target_link_libraries(z_gameengine PUBLIC
     corei_gameengine_public
+    corei_generalsx_ai_public
+    corei_gx_online_public
     z_wwvegas
     d3d8lib  # Ensure DirectX8 headers available (Windows SDK or DXVK)
 )

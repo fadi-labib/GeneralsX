@@ -1,8 +1,20 @@
 add_executable(z_generals WIN32)
 
+# RTS.RC is compiled only with MSVC, see below. Other compilers get the generated FileInfo.rc on its own.
+if(MSVC)
+    set(rts_rc_file RC_FILE RTS.RC)
+endif()
+
 # Use a binary name that doesn't conflict with original game.
 # GeneralsX @build BenderAI 15/02/2026 Linux branding update
 # GeneralsX @build fbraz3 19/08/2026 Standardize executable name across all platforms
+set_target_file_info(z_generals
+    OUTPUT_NAME GeneralsXZH
+    DESCRIPTION "Game App"
+    ${rts_rc_file}
+    VERSION_HEADERS
+)
+# GeneralsX @build fbraz3 19/08/2026 Preserve mixed-case executable name on case-sensitive filesystems (set_target_file_info lowercases on non-Windows).
 set_target_properties(z_generals PROPERTIES OUTPUT_NAME GeneralsXZH)
 
 # GeneralsX @build BenderAI 13/02/2026 Windows-specific libraries
@@ -27,15 +39,10 @@ if(WIN32)
     endif()
 endif()
 
-# GeneralsX @feature Copilot 25/11/2026 Static d3d8to9 (Direct3D 9) graphics backend for Windows x64
-if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-    target_link_libraries(z_generals PRIVATE gx_d3d8to9)
-    target_compile_definitions(z_generals PRIVATE GX_COMPAT_D3D9=1)
-endif()
+# GeneralsX @refactor Mr. Meeseeks 08/12/2026 d3d8to9 backend is wired via Core/GeneralsX/Drivers/Graphics/D3D8To9/
 
 # Cross-platform core libraries
 target_link_libraries(z_generals PRIVATE
-    core_profile_legacy
     d3dx8
     z_gameengine
     z_gameenginedevice
@@ -49,8 +56,11 @@ if(SAGE_USE_SDL3)
 endif()
 
 # GeneralsX @feature Codex 04/08/2026 Link browser runtime contracts into GeneralsXZH.
-if(SAGE_USE_WEBGPU)
-    target_link_libraries(z_generals PRIVATE webgpu_context)
+if(EMSCRIPTEN AND NOT SAGE_GFX_DX8WASM)
+    target_link_libraries(z_generals PRIVATE core_emscripten_bridge)
+    if(SAGE_GFX_WEBGPU)
+        target_link_libraries(z_generals PRIVATE webgpu_context)
+    endif()
     target_link_options(z_generals PRIVATE
         "LINKER:--error-limit=0"
         "-sSUPPORT_LONGJMP=emscripten"
@@ -131,27 +141,6 @@ if(SAGE_USE_WEBGPU)
         )
     endforeach()
 endif()
-
-# TODO Originally referred to build host and user, replace with git info perhaps?
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/GeneratedVersion.h
-"#pragma once
-
-#define VERSION_LOCALBUILDNUM 0
-#define VERSION_BUILDUSER \"\"
-#define VERSION_BUILDLOC \"\"
-"
-)
-
-# Based on original binary values for these variables.
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/BuildVersion.h
-"#pragma once
-
-#define VERSION_MAJOR 1
-#define VERSION_MINOR 4
-#define VERSION_BUILDNUM 601
-"
-)
-
 if(MSVC)
     target_link_options(z_generals PRIVATE
         "/NODEFAULTLIB:libci.lib"
@@ -162,7 +151,6 @@ endif()
 
 target_include_directories(z_generals PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_BINARY_DIR}
 )
 
 target_sources(z_generals PRIVATE
@@ -170,11 +158,9 @@ target_sources(z_generals PRIVATE
     $<$<BOOL:${WIN32}>:WinMain.h>
     # Linux SDL3 entry point (Phase 1.5 - TheSuperHackers @build 10/02/2026)
     $<$<NOT:$<BOOL:${WIN32}>>:SDL3Main.cpp>
-    # Linux stubs for P2-P3 platform functions (P2-P3 - TheSuperHackers @build 13/02/2026 BenderAI Session 37)
-    $<$<NOT:$<BOOL:${WIN32}>>:LinuxStubs.cpp>
 )
 
-# RC files optional for MinGW builds
+# RTS.RC is optional for MinGW builds
 # Icon: LoadIcon() handles missing resource gracefully (uses default system icon)
 # Manifest: DPI awareness metadata (nice to have but not essential)
 if(MSVC)

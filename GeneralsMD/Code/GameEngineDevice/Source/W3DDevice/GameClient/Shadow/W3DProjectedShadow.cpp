@@ -32,7 +32,9 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
+#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "WWLib/always.h"
+#include "Lib/Profile.h"
 #include "GameClient/View.h"
 #include "WW3D2/camera.h"
 #include "WW3D2/light.h"
@@ -58,6 +60,11 @@
 #include "W3DDevice/GameClient/Module/W3DModelDraw.h"
 #include "W3DDevice/GameClient/W3DShadow.h"
 #include "WWMath/wwmath.h"
+
+#include <Utility/algorithm_adapter.h>
+#include <cmath>
+#include <cstring>
+#include <vector>
 
 
 /** @todo: We're going to have a pool of a couple rendertargets to use
@@ -109,6 +116,9 @@ int	nShadowDecalPolysInBatch=0;
 int	nShadowDecalVertsInBatch=0;
 int SHADOW_DECAL_VERTEX_SIZE=32768;
 int SHADOW_DECAL_INDEX_SIZE=65536;
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 CPU staging vectors to eliminate per-decal D3D Lock/Unlock
+static std::vector<SHADOW_DECAL_VERTEX> s_stagedDecalVerts;
+static std::vector<UnsignedShort> s_stagedDecalIndices;
 
 // GeneralsX @feature Olcay Seygan / Ilyas Akin 08/10/2026 Sun projection and stretch bounds for airborne decals
 #define DECAL_AIRBORNE_HEIGHT 1.0f
@@ -244,6 +254,10 @@ void W3DProjectedShadowManager::reset()
 	DEBUG_ASSERTCRASH(m_decalList == nullptr, ("Reset of non-empty projected decal list"));
 
 	m_W3DShadowTextureManager->freeAllTextures();
+	s_stagedDecalVerts.clear();
+	s_stagedDecalIndices.clear();
+	nShadowDecalPolysInBatch = 0;
+	nShadowDecalVertsInBatch = 0;
 
 }
 
@@ -320,6 +334,10 @@ void W3DProjectedShadowManager::ReleaseResources()
 		shadowDecalVertexBufferD3D->Release();
 	shadowDecalIndexBufferD3D=nullptr;
 	shadowDecalVertexBufferD3D=nullptr;
+	s_stagedDecalVerts.clear();
+	s_stagedDecalIndices.clear();
+	nShadowDecalPolysInBatch = 0;
+	nShadowDecalVertsInBatch = 0;
 }
 
 void W3DProjectedShadowManager::invalidateCachedLightPositions()
@@ -349,9 +367,91 @@ void W3DProjectedShadowManager::updateRenderTargetTextures()
 	}
 }
 
+// GeneralsX @performance Mr. Meeseeks 24/12/2026 Hoist per-shadow terrain render state save/restore out of the inner shadow loop.
+struct TerrainShadowSavedStates
+{
+	Bool batchActive;
+	Bool saved;
+	DWORD prevAlphaTest;
+	DWORD prevStencilEnable;
+	DWORD prevStencilPass;
+	DWORD prevStencilFail;
+	DWORD prevStencilZFail;
+	DWORD prevStencilFunc;
+	DWORD prevStencilRef;
+	DWORD prevStencilMask;
+	DWORD prevStencilWriteMask;
+	DWORD prevLighting;
+	DWORD prevSrcBlend;
+	DWORD prevDestBlend;
+	DWORD prevAlphaBlend;
+};
+
+static TerrainShadowSavedStates s_terrainShadowStates = {};
+
+static void saveTerrainShadowStates(LPDIRECT3DDEVICE8 dev)
+{
+	if (!dev || s_terrainShadowStates.saved)
+		return;
+	s_terrainShadowStates.prevAlphaTest = FALSE;
+	s_terrainShadowStates.prevStencilEnable = FALSE;
+	s_terrainShadowStates.prevStencilPass = D3DSTENCILOP_KEEP;
+	s_terrainShadowStates.prevStencilFail = D3DSTENCILOP_KEEP;
+	s_terrainShadowStates.prevStencilZFail = D3DSTENCILOP_KEEP;
+	s_terrainShadowStates.prevStencilFunc = D3DCMP_ALWAYS;
+	s_terrainShadowStates.prevStencilRef = 0;
+	s_terrainShadowStates.prevStencilMask = 0xffffffff;
+	s_terrainShadowStates.prevStencilWriteMask = 0xffffffff;
+	s_terrainShadowStates.prevLighting = TRUE;
+	s_terrainShadowStates.prevSrcBlend = D3DBLEND_ONE;
+	s_terrainShadowStates.prevDestBlend = D3DBLEND_ZERO;
+	s_terrainShadowStates.prevAlphaBlend = FALSE;
+
+	dev->GetRenderState(D3DRS_ALPHATESTENABLE, &s_terrainShadowStates.prevAlphaTest);
+	dev->GetRenderState(D3DRS_STENCILENABLE, &s_terrainShadowStates.prevStencilEnable);
+	dev->GetRenderState(D3DRS_STENCILPASS, &s_terrainShadowStates.prevStencilPass);
+	dev->GetRenderState(D3DRS_STENCILFAIL, &s_terrainShadowStates.prevStencilFail);
+	dev->GetRenderState(D3DRS_STENCILZFAIL, &s_terrainShadowStates.prevStencilZFail);
+	dev->GetRenderState(D3DRS_STENCILFUNC, &s_terrainShadowStates.prevStencilFunc);
+	dev->GetRenderState(D3DRS_STENCILREF, &s_terrainShadowStates.prevStencilRef);
+	dev->GetRenderState(D3DRS_STENCILMASK, &s_terrainShadowStates.prevStencilMask);
+	dev->GetRenderState(D3DRS_STENCILWRITEMASK, &s_terrainShadowStates.prevStencilWriteMask);
+	dev->GetRenderState(D3DRS_LIGHTING, &s_terrainShadowStates.prevLighting);
+	dev->GetRenderState(D3DRS_SRCBLEND, &s_terrainShadowStates.prevSrcBlend);
+	dev->GetRenderState(D3DRS_DESTBLEND, &s_terrainShadowStates.prevDestBlend);
+	dev->GetRenderState(D3DRS_ALPHABLENDENABLE, &s_terrainShadowStates.prevAlphaBlend);
+	s_terrainShadowStates.saved = TRUE;
+}
+
+static void restoreTerrainShadowStates(LPDIRECT3DDEVICE8 dev)
+{
+	if (!s_terrainShadowStates.saved)
+		return;
+	if (dev)
+	{
+		dev->SetRenderState(D3DRS_ALPHATESTENABLE, s_terrainShadowStates.prevAlphaTest);
+		dev->SetRenderState(D3DRS_STENCILENABLE, s_terrainShadowStates.prevStencilEnable);
+		dev->SetRenderState(D3DRS_STENCILPASS, s_terrainShadowStates.prevStencilPass);
+		dev->SetRenderState(D3DRS_STENCILFAIL, s_terrainShadowStates.prevStencilFail);
+		dev->SetRenderState(D3DRS_STENCILZFAIL, s_terrainShadowStates.prevStencilZFail);
+		dev->SetRenderState(D3DRS_STENCILFUNC, s_terrainShadowStates.prevStencilFunc);
+		dev->SetRenderState(D3DRS_STENCILREF, s_terrainShadowStates.prevStencilRef);
+		dev->SetRenderState(D3DRS_STENCILMASK, s_terrainShadowStates.prevStencilMask);
+		dev->SetRenderState(D3DRS_STENCILWRITEMASK, s_terrainShadowStates.prevStencilWriteMask);
+		dev->SetRenderState(D3DRS_SRCBLEND, s_terrainShadowStates.prevSrcBlend);
+		dev->SetRenderState(D3DRS_DESTBLEND, s_terrainShadowStates.prevDestBlend);
+		dev->SetRenderState(D3DRS_ALPHABLENDENABLE, s_terrainShadowStates.prevAlphaBlend);
+		dev->SetRenderState(D3DRS_LIGHTING, s_terrainShadowStates.prevLighting);
+	}
+	s_terrainShadowStates.saved = FALSE;
+	DX8Wrapper::Invalidate_Cached_Render_States();
+	ShaderClass::Invalidate();
+}
+
 ///Renders shadow on part of terrain covered by world-space bounding box.
 Int W3DProjectedShadowManager::renderProjectedTerrainShadow(W3DProjectedShadow *shadow, AABoxClass &box)
 {
+	PROFILER_SECTION_NAME("W3DProjectedShadowManager::renderProjectedTerrainShadow");
 	static	Matrix4x4 mWorld(true);	//initialize to identity matrix
 	struct SHADOW_VOLUME_VERTEX	//vertex structure passed to D3D
 	{
@@ -390,10 +490,10 @@ Int W3DProjectedShadowManager::renderProjectedTerrainShadow(W3DProjectedShadow *
 
 		// GeneralsX @bugfix BenderAI 13/02/2026 Use MAX/MIN macros (cross-platform, defined in BaseTypeCore.h)
 		//clip bounds to extents of heightmap
-		startX = MAX(startX,0);
-		endX = MIN(endX,hmap->getXExtent()-1);
-		startY = MAX(startY,0);
-		endY = MIN(endY,hmap->getYExtent()-1);
+		startX = std::max(0, startX);
+		endX = std::min(hmap->getXExtent()-1, endX);
+		startY = std::max(0, startY);
+		endY = std::min(hmap->getYExtent()-1, endY);
 
 		Int vertsPerRow=endX - startX+1;	//number of cells +1
 		Int vertsPerColumn=endY-startY+1;	//number of cells +1
@@ -508,33 +608,8 @@ Int W3DProjectedShadowManager::renderProjectedTerrainShadow(W3DProjectedShadow *
 		Int numPolys = (endX - startX)*(endY - startY)*2;	//2 triangles per cell
 
 		// GeneralsX @bugfix Mr. Meeseeks 12/10/2026 Save and restore render states to prevent D3D blend and stencil state leaks causing black screen
-		DWORD prevAlphaTest = FALSE;
-		DWORD prevStencilEnable = FALSE;
-		DWORD prevStencilPass = D3DSTENCILOP_KEEP;
-		DWORD prevStencilFail = D3DSTENCILOP_KEEP;
-		DWORD prevStencilZFail = D3DSTENCILOP_KEEP;
-		DWORD prevStencilFunc = D3DCMP_ALWAYS;
-		DWORD prevStencilRef = 0;
-		DWORD prevStencilMask = 0xffffffff;
-		DWORD prevStencilWriteMask = 0xffffffff;
-		DWORD prevLighting = TRUE;
-		DWORD prevSrcBlend = D3DBLEND_ONE;
-		DWORD prevDestBlend = D3DBLEND_ZERO;
-		DWORD prevAlphaBlend = FALSE;
-
-		m_pDev->GetRenderState(D3DRS_ALPHATESTENABLE, &prevAlphaTest);
-		m_pDev->GetRenderState(D3DRS_STENCILENABLE, &prevStencilEnable);
-		m_pDev->GetRenderState(D3DRS_STENCILPASS, &prevStencilPass);
-		m_pDev->GetRenderState(D3DRS_STENCILFAIL, &prevStencilFail);
-		m_pDev->GetRenderState(D3DRS_STENCILZFAIL, &prevStencilZFail);
-		m_pDev->GetRenderState(D3DRS_STENCILFUNC, &prevStencilFunc);
-		m_pDev->GetRenderState(D3DRS_STENCILREF, &prevStencilRef);
-		m_pDev->GetRenderState(D3DRS_STENCILMASK, &prevStencilMask);
-		m_pDev->GetRenderState(D3DRS_STENCILWRITEMASK, &prevStencilWriteMask);
-		m_pDev->GetRenderState(D3DRS_LIGHTING, &prevLighting);
-		m_pDev->GetRenderState(D3DRS_SRCBLEND, &prevSrcBlend);
-		m_pDev->GetRenderState(D3DRS_DESTBLEND, &prevDestBlend);
-		m_pDev->GetRenderState(D3DRS_ALPHABLENDENABLE, &prevAlphaBlend);
+		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Save once per shadow loop when batchActive; restore before decals/objects/loop exit.
+		saveTerrainShadowStates(m_pDev);
 
 		m_pDev->SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);	//should reject background pixels
 		m_pDev->SetRenderState( D3DRS_STENCILENABLE, TRUE );
@@ -557,22 +632,10 @@ Int W3DProjectedShadowManager::renderProjectedTerrainShadow(W3DProjectedShadow *
 			m_pDev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,numVerts,nShadowStartBatchIndex,numPolys);
 		}
 
-		m_pDev->SetRenderState(D3DRS_ALPHATESTENABLE, prevAlphaTest);
-		m_pDev->SetRenderState(D3DRS_STENCILENABLE, prevStencilEnable);
-		m_pDev->SetRenderState(D3DRS_STENCILPASS, prevStencilPass);
-		m_pDev->SetRenderState(D3DRS_STENCILFAIL, prevStencilFail);
-		m_pDev->SetRenderState(D3DRS_STENCILZFAIL, prevStencilZFail);
-		m_pDev->SetRenderState(D3DRS_STENCILFUNC, prevStencilFunc);
-		m_pDev->SetRenderState(D3DRS_STENCILREF, prevStencilRef);
-		m_pDev->SetRenderState(D3DRS_STENCILMASK, prevStencilMask);
-		m_pDev->SetRenderState(D3DRS_STENCILWRITEMASK, prevStencilWriteMask);
-		m_pDev->SetRenderState(D3DRS_SRCBLEND, prevSrcBlend);
-		m_pDev->SetRenderState(D3DRS_DESTBLEND, prevDestBlend);
-		m_pDev->SetRenderState(D3DRS_ALPHABLENDENABLE, prevAlphaBlend);
-		m_pDev->SetRenderState(D3DRS_LIGHTING, prevLighting);
-
-		DX8Wrapper::Invalidate_Cached_Render_States();
-		ShaderClass::Invalidate();
+		if (!s_terrainShadowStates.batchActive)
+		{
+			restoreTerrainShadowStates(m_pDev);
+		}
 
 		nShadowVertsInBuf += numVerts;
 		nShadowStartBatchVertex=nShadowVertsInBuf;
@@ -733,14 +796,80 @@ void W3DProjectedShadowManager::flushDecals(W3DShadowTexture *texture, ShadowTyp
 {
 	static	Matrix4x4 mWorld(true);	//initialize to identity matrix
 
-	if (nShadowDecalVertsInBatch == 0 && nShadowDecalPolysInBatch == 0)
+	const Int stagedVertCount = static_cast<Int>(s_stagedDecalVerts.size());
+	const Int stagedIndexCount = static_cast<Int>(s_stagedDecalIndices.size());
+	if (stagedVertCount == 0 || stagedIndexCount == 0 || nShadowDecalPolysInBatch == 0)
 	{
-		//nothing to render
+		s_stagedDecalVerts.clear();
+		s_stagedDecalIndices.clear();
+		nShadowDecalPolysInBatch = 0;
+		nShadowDecalVertsInBatch = 0;
 		return;
 	}
 
 	LPDIRECT3DDEVICE8 m_pDev=DX8Wrapper::_Get_D3D_Device8();
-	if (!m_pDev)	return;	//no D3D Device to render
+	if (!m_pDev || !shadowDecalVertexBufferD3D || !shadowDecalIndexBufferD3D)
+	{
+		s_stagedDecalVerts.clear();
+		s_stagedDecalIndices.clear();
+		nShadowDecalPolysInBatch = 0;
+		nShadowDecalVertsInBatch = 0;
+		return;
+	}
+
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 single VB+IB Lock/memcpy/Unlock per decal batch.
+	unsigned char *vbDst = nullptr;
+	DWORD vbLockFlags = D3DLOCK_NOOVERWRITE;
+	if (nShadowDecalVertsInBuf > (SHADOW_DECAL_VERTEX_SIZE - stagedVertCount))
+	{
+		vbLockFlags = D3DLOCK_DISCARD;
+		nShadowDecalVertsInBuf = 0;
+		nShadowDecalStartBatchVertex = 0;
+	}
+	if (shadowDecalVertexBufferD3D->Lock(
+			nShadowDecalVertsInBuf * sizeof(SHADOW_DECAL_VERTEX),
+			stagedVertCount * sizeof(SHADOW_DECAL_VERTEX),
+			&vbDst,
+			vbLockFlags) != D3D_OK || !vbDst)
+	{
+		s_stagedDecalVerts.clear();
+		s_stagedDecalIndices.clear();
+		nShadowDecalPolysInBatch = 0;
+		nShadowDecalVertsInBatch = 0;
+		return;
+	}
+	std::memcpy(vbDst, s_stagedDecalVerts.data(), stagedVertCount * sizeof(SHADOW_DECAL_VERTEX));
+	shadowDecalVertexBufferD3D->Unlock();
+
+	unsigned char *ibDst = nullptr;
+	DWORD ibLockFlags = D3DLOCK_NOOVERWRITE;
+	if (nShadowDecalIndicesInBuf > (SHADOW_DECAL_INDEX_SIZE - stagedIndexCount))
+	{
+		ibLockFlags = D3DLOCK_DISCARD;
+		nShadowDecalIndicesInBuf = 0;
+		nShadowDecalStartBatchIndex = 0;
+	}
+	if (shadowDecalIndexBufferD3D->Lock(
+			nShadowDecalIndicesInBuf * sizeof(UnsignedShort),
+			stagedIndexCount * sizeof(UnsignedShort),
+			&ibDst,
+			ibLockFlags) != D3D_OK || !ibDst)
+	{
+		s_stagedDecalVerts.clear();
+		s_stagedDecalIndices.clear();
+		nShadowDecalPolysInBatch = 0;
+		nShadowDecalVertsInBatch = 0;
+		return;
+	}
+	std::memcpy(ibDst, s_stagedDecalIndices.data(), stagedIndexCount * sizeof(UnsignedShort));
+	shadowDecalIndexBufferD3D->Unlock();
+
+	nShadowDecalStartBatchVertex = nShadowDecalVertsInBuf;
+	nShadowDecalStartBatchIndex = nShadowDecalIndicesInBuf;
+	nShadowDecalVertsInBuf += stagedVertCount;
+	nShadowDecalIndicesInBuf += stagedIndexCount;
+	s_stagedDecalVerts.clear();
+	s_stagedDecalIndices.clear();
 
 	VertexMaterialClass *vmat=VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
 	Renderer::Set_Material(vmat);
@@ -964,9 +1093,9 @@ void W3DProjectedShadowManager::queueDecal(W3DProjectedShadow *shadow, Bool sunC
 			{
 				const Real projectedX = uVector.X - toSun.X * fullDown;
 				const Real projectedY = uVector.Y - toSun.Y * fullDown;
-				const Real ratio = WWMath::Sqrt(projectedX * projectedX + projectedY * projectedY) / axisLength;
+				const Real ratio = std::sqrt(projectedX * projectedX + projectedY * projectedY) / axisLength;
 				//never narrower than the decal is wide, unless it was that already
-				const Real minStretch = WWMath::Min(1.0f, WWMath::Fabs(shadow->m_decalSizeY) / shadow->m_decalSizeX);
+				const Real minStretch = WWMath::Min(1.0f, std::fabs(shadow->m_decalSizeY) / shadow->m_decalSizeX);
 				const Real capped = WWMath::Max(WWMath::Min(ratio, DECAL_MAX_STRETCH), minStretch);
 				stretch = 1.0f + lift * (capped - 1.0f);
 				const Real centreDown = (ratio > DECAL_MAX_STRETCH && ratio > 0.0001f) ? down * DECAL_MAX_STRETCH / ratio : down;
@@ -1020,10 +1149,10 @@ void W3DProjectedShadowManager::queueDecal(W3DProjectedShadow *shadow, Bool sunC
 
 		// GeneralsX @bugfix BenderAI 13/02/2026 Use MAX/MIN macros (cross-platform)
 		for (Int bi=1; bi<4; bi++)
-		{	max_x = MAX(max_x,boxCorners[bi].X);
-			min_x = MIN(min_x,boxCorners[bi].X);
-			max_y = MAX(max_y,boxCorners[bi].Y);
-			min_y = MIN(min_y,boxCorners[bi].Y);
+		{	max_x = std::max(boxCorners[bi].X, max_x);
+			min_x = std::min(boxCorners[bi].X, min_x);
+			max_y = std::max(boxCorners[bi].Y, max_y);
+			min_y = std::min(boxCorners[bi].Y, min_y);
 		}
 
 		if (stretch > 0.0001f && WWMath::Is_Valid_Float(stretch))
@@ -1100,16 +1229,15 @@ void W3DProjectedShadowManager::queueDecal(W3DProjectedShadow *shadow, Bool sunC
 		Int	startY=REAL_TO_INT_FLOOR(rawMinY) + borderSize;
 		Int endY=REAL_TO_INT_CEIL(rawMaxY) + borderSize;
 
-		// GeneralsX @bugfix BenderAI 13/02/2026 Use MAX/MIN macros (cross-platform)
-		startX = MAX(startX,m_drawStartX);
-		startX = MIN(startX,m_drawEdgeX);
-		startY = MAX(startY,m_drawStartY);
-		startY = MIN(startY,m_drawEdgeY);
+		startX = std::max(m_drawStartX, startX);
+		startX = std::min(m_drawEdgeX, startX);
+		startY = std::max(m_drawStartY, startY);
+		startY = std::min(m_drawEdgeY, startY);
 
-		endX = MAX(endX,m_drawStartX);
-		endX = MIN(endX,m_drawEdgeX);
-		endY = MAX(endY,m_drawStartY);
-		endY = MIN(endY,m_drawEdgeY);
+		endX = std::max(m_drawStartX, endX);
+		endX = std::min(m_drawEdgeX, endX);
+		endY = std::max(m_drawStartY, endY);
+		endY = std::min(m_drawEdgeY, endY);
 
 		//Check if decal too large to fit inside 65536 index buffer.
 		//try clipping each direction to < 104 since that's more than
@@ -1142,62 +1270,41 @@ void W3DProjectedShadowManager::queueDecal(W3DProjectedShadow *shadow, Bool sunC
 		Int numVerts = vertsPerRow *vertsPerColumn;	//number of terrain vertices
 		Int numIndex=(endX - startX) * (endY-startY)*6;	//6 indices per terrain cell (2 triangles).
 
-		SHADOW_DECAL_VERTEX* pvVertices;
-		UnsignedShort *pvIndices;
-
-		if (nShadowDecalVertsInBuf > (SHADOW_DECAL_VERTEX_SIZE-numVerts))	//check if room for model verts
+		if (static_cast<Int>(s_stagedDecalVerts.size()) > (SHADOW_DECAL_VERTEX_SIZE - numVerts) ||
+			static_cast<Int>(s_stagedDecalIndices.size()) > (SHADOW_DECAL_INDEX_SIZE - numIndex))
 		{
-			//flush the buffer by drawing the contents and re-locking again
 			flushDecals(shadow->m_shadowTexture[0], shadow->m_type);
-			if (shadowDecalVertexBufferD3D->Lock(0,numVerts*sizeof(SHADOW_DECAL_VERTEX),(unsigned char**)&pvVertices,D3DLOCK_DISCARD) != D3D_OK)
-				return;
-
-			nShadowDecalStartBatchVertex=0;
-			nShadowDecalPolysInBatch=0;	//reset number of polys in texture batch
-			nShadowDecalVertsInBatch=0;
-			nShadowDecalVertsInBuf=0;
-		}
-		else
-		{	if (shadowDecalVertexBufferD3D->Lock(nShadowDecalVertsInBuf*sizeof(SHADOW_DECAL_VERTEX),numVerts*sizeof(SHADOW_DECAL_VERTEX), (unsigned char**)&pvVertices,D3DLOCK_NOOVERWRITE) != D3D_OK)
-				return;
 		}
 
-		//code to deal with rotated shadows based on sun direction, fix this later.  For now shadow rotates with object rotation.
-		//shadow->m_shadowTexture[0]->getDecalUVAxis(&uVector,&vVector);
-		//uVector *= 20.0f/dx;//shadow->m_decalRadius;	//scale texture to fit object
-		//vVector *= 20.0f/dy;//1.2f;//shadow->m_decalRadius;	//scale texture to fit object
-/*		uVector=objXform.Get_X_Vector();
-		uVector.Normalize();
-		uVector /= decalSizeX + (1.0f+4.0f/64.0f);	//texture has 1 pixel transparent border so we strtech up to make sure solid pixels reach extent..
-		vVector=objXform.Get_Y_Vector() * -1.0f;	//invert direction since v axis runs right relative to u.
-		vVector.Normalize();
-		vVector /= decalSizeY + (1.0f+4.0f/64.0f);
-*/
+		const size_t baseVertOffset = s_stagedDecalVerts.size();
+		const UnsignedShort batchBaseVert = static_cast<UnsignedShort>(baseVertOffset);
+		s_stagedDecalVerts.resize(baseVertOffset + static_cast<size_t>(numVerts));
+		SHADOW_DECAL_VERTEX* pvVertices = s_stagedDecalVerts.data() + baseVertOffset;
+
 		DEBUG_ASSERTCRASH(numVerts == ((endY-startY+1)*(endX-startX+1)), ("queueDecal VB size mismatch"));
 
-		if(pvVertices)
+		if (layerHeight)
 		{
-			if (layerHeight)
-				for (j=startY; j <= endY; j++)
-				{
-					hmapVertex.Y=(float)(j-borderSize) * MAP_XY_FACTOR;
+			for (j=startY; j <= endY; j++)
+			{
+				hmapVertex.Y=(float)(j-borderSize) * MAP_XY_FACTOR;
 
-					for (i=startX; i <= endX; i++)
-					{
-						hmapVertex.X=(float)(i-borderSize)*MAP_XY_FACTOR;
-						// GeneralsX @bugfix BenderAI 13/02/2026 Use MAX macro (cross-platform)
-						hmapVertex.Z=MAX((float)hmap->getHeight(i,j)*MAP_HEIGHT_SCALE,layerHeight);
-						pvVertices->x=hmapVertex.X;
-						pvVertices->y=hmapVertex.Y;
-						pvVertices->z=hmapVertex.Z;
-						pvVertices->diffuse=shadow->m_diffuse;
-						pvVertices->u=Vector3::Dot_Product(uVector, (hmapVertex-objPos))+uOffset;
-						pvVertices->v=Vector3::Dot_Product(vVector, (hmapVertex-objPos))+vOffset;
-						pvVertices++;
-					}
+				for (i=startX; i <= endX; i++)
+				{
+					hmapVertex.X=(float)(i-borderSize)*MAP_XY_FACTOR;
+					hmapVertex.Z=std::max(layerHeight, (float)hmap->getHeight(i,j)*MAP_HEIGHT_SCALE);
+					pvVertices->x=hmapVertex.X;
+					pvVertices->y=hmapVertex.Y;
+					pvVertices->z=hmapVertex.Z;
+					pvVertices->diffuse=shadow->m_diffuse;
+					pvVertices->u=Vector3::Dot_Product(uVector, (hmapVertex-objPos))+uOffset;
+					pvVertices->v=Vector3::Dot_Product(vVector, (hmapVertex-objPos))+vOffset;
+					pvVertices++;
 				}
-			else
-			//insert each cell's bottom/left edge vertex
+			}
+		}
+		else
+		{
 			for (j=startY; j <= endY; j++)
 			{
 				hmapVertex.Y=(float)(j-borderSize) * MAP_XY_FACTOR;
@@ -1217,67 +1324,40 @@ void W3DProjectedShadowManager::queueDecal(W3DProjectedShadow *shadow, Bool sunC
 			}
 		}
 
-		shadowDecalVertexBufferD3D->Unlock();
+		const size_t baseIdxOffset = s_stagedDecalIndices.size();
+		s_stagedDecalIndices.resize(baseIdxOffset + static_cast<size_t>(numIndex));
+		UnsignedShort *pvIndices = s_stagedDecalIndices.data() + baseIdxOffset;
 
-		if (nShadowDecalIndicesInBuf > (SHADOW_DECAL_INDEX_SIZE-numIndex))	//check if room for model verts
+		//fill each cell's vertex indices
+		Int rowStart;
+		for (j=startY,rowStart=0; j<endY; j++,rowStart+=vertsPerRow)
 		{
-			//flush the buffer by drawing the contents and re-locking again
-			flushDecals(shadow->m_shadowTexture[0], shadow->m_type);
-
-			if (shadowDecalIndexBufferD3D->Lock(0,numIndex*sizeof(short),(unsigned char**)&pvIndices,D3DLOCK_DISCARD) != D3D_OK)
-				return;
-
-			nShadowDecalStartBatchIndex=0;
-			nShadowDecalPolysInBatch=0;	//reset number of polys in texture batch
-			nShadowDecalVertsInBatch=0;
-			nShadowDecalIndicesInBuf=0;
-		}
-		else
-		{	if (shadowDecalIndexBufferD3D->Lock(nShadowDecalIndicesInBuf*sizeof(short),numIndex*sizeof(short), (unsigned char**)&pvIndices,D3DLOCK_NOOVERWRITE) != D3D_OK)
-				return;
-		}
-
-		if(pvIndices)
-		{
-			//fill each cell's vertex indices
-			Int rowStart;
-			for (j=startY,rowStart=0; j<endY; j++,rowStart+=vertsPerRow)
+			for (i=rowStart,k=startX; k<endX; i++,k++)
 			{
-				for (i=rowStart,k=startX; k<endX; i++,k++)
-				{
-					///@todo: fix the winding order in heightmap to be in strip order like above!
-					if (hmap->getFlipState(k,j))
-					{	pvIndices[0]=i+1+nShadowDecalVertsInBatch;
-						pvIndices[1]=i+vertsPerRow+nShadowDecalVertsInBatch;
-						pvIndices[2]=i+nShadowDecalVertsInBatch;
-						pvIndices[3]=i+1+nShadowDecalVertsInBatch;
-						pvIndices[4]=i+1+vertsPerRow+nShadowDecalVertsInBatch;
-						pvIndices[5]=i+vertsPerRow+nShadowDecalVertsInBatch;
-					}
-					else
-					{	pvIndices[0]=i+nShadowDecalVertsInBatch;
-						pvIndices[1]=i+1+vertsPerRow+nShadowDecalVertsInBatch;
-						pvIndices[2]=i+vertsPerRow+nShadowDecalVertsInBatch;
-						pvIndices[3]=i+nShadowDecalVertsInBatch;
-						pvIndices[4]=i+1+nShadowDecalVertsInBatch;
-						pvIndices[5]=i+1+vertsPerRow+nShadowDecalVertsInBatch;
-					}
-					pvIndices += 6;
+				///@todo: fix the winding order in heightmap to be in strip order like above!
+				if (hmap->getFlipState(k,j))
+				{	pvIndices[0]=static_cast<UnsignedShort>(i+1+batchBaseVert);
+					pvIndices[1]=static_cast<UnsignedShort>(i+vertsPerRow+batchBaseVert);
+					pvIndices[2]=static_cast<UnsignedShort>(i+batchBaseVert);
+					pvIndices[3]=static_cast<UnsignedShort>(i+1+batchBaseVert);
+					pvIndices[4]=static_cast<UnsignedShort>(i+1+vertsPerRow+batchBaseVert);
+					pvIndices[5]=static_cast<UnsignedShort>(i+vertsPerRow+batchBaseVert);
 				}
+				else
+				{	pvIndices[0]=static_cast<UnsignedShort>(i+batchBaseVert);
+					pvIndices[1]=static_cast<UnsignedShort>(i+1+vertsPerRow+batchBaseVert);
+					pvIndices[2]=static_cast<UnsignedShort>(i+vertsPerRow+batchBaseVert);
+					pvIndices[3]=static_cast<UnsignedShort>(i+batchBaseVert);
+					pvIndices[4]=static_cast<UnsignedShort>(i+1+batchBaseVert);
+					pvIndices[5]=static_cast<UnsignedShort>(i+1+vertsPerRow+batchBaseVert);
+				}
+				pvIndices += 6;
 			}
 		}
 
-		shadowDecalIndexBufferD3D->Unlock();
-
 		Int numPolys = (endX - startX)*(endY - startY)*2;	//2 triangles per cell
 		nShadowDecalPolysInBatch += numPolys;
-
-		nShadowDecalVertsInBuf += numVerts;
 		nShadowDecalVertsInBatch += numVerts;
-//		nShadowDecalStartBatchVertex=nShadowDecalVertsInBuf;
-
-		nShadowDecalIndicesInBuf += numIndex;
-//		nShadowDecalStartBatchIndex=nShadowDecalIndicesInBuf;
 		return;
 	}
 
@@ -1318,108 +1398,71 @@ void W3DProjectedShadowManager::queueSimpleDecal(W3DProjectedShadow *shadow)
 		Int numVerts = 4;	//number of decal vertices
 		Int numIndex=6;	//(2 triangles).
 
-		SHADOW_DECAL_VERTEX* pvVertices;
-		UnsignedShort *pvIndices;
-
-		if (nShadowDecalVertsInBuf > (SHADOW_DECAL_VERTEX_SIZE-numVerts))	//check if room for model verts
+		if (static_cast<Int>(s_stagedDecalVerts.size()) > (SHADOW_DECAL_VERTEX_SIZE - numVerts) ||
+			static_cast<Int>(s_stagedDecalIndices.size()) > (SHADOW_DECAL_INDEX_SIZE - numIndex))
 		{
-			//flush the buffer by drawing the contents and re-locking again
 			flushDecals(shadow->m_shadowTexture[0], shadow->m_type);
-			if (shadowDecalVertexBufferD3D->Lock(0,numVerts*sizeof(SHADOW_DECAL_VERTEX),(unsigned char**)&pvVertices,D3DLOCK_DISCARD) != D3D_OK)
-				return;
+		}
 
-			nShadowDecalStartBatchVertex=0;
-			nShadowDecalPolysInBatch=0;	//reset number of polys in texture batch
-			nShadowDecalVertsInBatch=0;
-			nShadowDecalVertsInBuf=0;
-		}
-		else
-		{	if (shadowDecalVertexBufferD3D->Lock(nShadowDecalVertsInBuf*sizeof(SHADOW_DECAL_VERTEX),numVerts*sizeof(SHADOW_DECAL_VERTEX), (unsigned char**)&pvVertices,D3DLOCK_NOOVERWRITE) != D3D_OK)
-				return;
-		}
+		const size_t baseVertOffset = s_stagedDecalVerts.size();
+		const UnsignedShort batchBaseVert = static_cast<UnsignedShort>(baseVertOffset);
+		s_stagedDecalVerts.resize(baseVertOffset + static_cast<size_t>(numVerts));
+		SHADOW_DECAL_VERTEX* pvVertices = s_stagedDecalVerts.data() + baseVertOffset;
 
 		objPos.Z=groundHeight;	//force decal to ground level
 		objPos += groundNormal * 1.0f;	//offset decal slightly above terrain to reduce z-fighting.
 		Vector3 vertex;
 
-		if(pvVertices)
-		{
-			//Top-left
-			vertex = objPos + vVector * shadow->m_decalSizeY * -0.5f - uVector * shadow->m_decalSizeX * 0.5f;
-			pvVertices->x=vertex.X;
-			pvVertices->y=vertex.Y;
-			pvVertices->z=vertex.Z;
-			pvVertices->u=0.0f;
-			pvVertices->v=0.0f;
-			pvVertices++;
+		//Top-left
+		vertex = objPos + vVector * shadow->m_decalSizeY * -0.5f - uVector * shadow->m_decalSizeX * 0.5f;
+		pvVertices->x=vertex.X;
+		pvVertices->y=vertex.Y;
+		pvVertices->z=vertex.Z;
+		pvVertices->u=0.0f;
+		pvVertices->v=0.0f;
+		pvVertices++;
 
-			//Bottom-left
-			vertex += vVector * shadow->m_decalSizeY;
-			pvVertices->x=vertex.X;
-			pvVertices->y=vertex.Y;
-			pvVertices->z=vertex.Z;
-			pvVertices->u=0.0f;
-			pvVertices->v=1.0f;
-			pvVertices++;
+		//Bottom-left
+		vertex += vVector * shadow->m_decalSizeY;
+		pvVertices->x=vertex.X;
+		pvVertices->y=vertex.Y;
+		pvVertices->z=vertex.Z;
+		pvVertices->u=0.0f;
+		pvVertices->v=1.0f;
+		pvVertices++;
 
-			//Bottom-right
-			vertex += uVector * shadow->m_decalSizeX;
-			pvVertices->x=vertex.X;
-			pvVertices->y=vertex.Y;
-			pvVertices->z=vertex.Z;
-			pvVertices->u=1.0f;
-			pvVertices->v=1.0f;
-			pvVertices++;
+		//Bottom-right
+		vertex += uVector * shadow->m_decalSizeX;
+		pvVertices->x=vertex.X;
+		pvVertices->y=vertex.Y;
+		pvVertices->z=vertex.Z;
+		pvVertices->u=1.0f;
+		pvVertices->v=1.0f;
+		pvVertices++;
 
-			//Top-right
-			vertex -= vVector * shadow->m_decalSizeY;
-			pvVertices->x=vertex.X;
-			pvVertices->y=vertex.Y;
-			pvVertices->z=vertex.Z;
-			pvVertices->u=1.0f;
-			pvVertices->v=0.0f;
-			pvVertices++;
-		}
+		//Top-right
+		vertex -= vVector * shadow->m_decalSizeY;
+		pvVertices->x=vertex.X;
+		pvVertices->y=vertex.Y;
+		pvVertices->z=vertex.Z;
+		pvVertices->u=1.0f;
+		pvVertices->v=0.0f;
+		pvVertices++;
 
-		shadowDecalVertexBufferD3D->Unlock();
+		const size_t baseIdxOffset = s_stagedDecalIndices.size();
+		s_stagedDecalIndices.resize(baseIdxOffset + static_cast<size_t>(numIndex));
+		UnsignedShort *pvIndices = s_stagedDecalIndices.data() + baseIdxOffset;
 
-		if (nShadowDecalIndicesInBuf > (SHADOW_DECAL_INDEX_SIZE-numIndex))	//check if room for model verts
-		{
-			//flush the buffer by drawing the contents and re-locking again
-			flushDecals(shadow->m_shadowTexture[0],shadow->m_type);
-
-			if (shadowDecalIndexBufferD3D->Lock(0,numIndex*sizeof(short),(unsigned char**)&pvIndices,D3DLOCK_DISCARD) != D3D_OK)
-				return;
-
-			nShadowDecalStartBatchIndex=0;
-			nShadowDecalPolysInBatch=0;	//reset number of polys in texture batch
-			nShadowDecalVertsInBatch=0;
-			nShadowDecalIndicesInBuf=0;
-		}
-		else
-		{	if (shadowDecalIndexBufferD3D->Lock(nShadowDecalIndicesInBuf*sizeof(short),numIndex*sizeof(short), (unsigned char**)&pvIndices,D3DLOCK_NOOVERWRITE) != D3D_OK)
-				return;
-		}
-
-		if(pvIndices)
-		{	pvIndices[0]=nShadowDecalVertsInBatch;
-			pvIndices[1]=nShadowDecalVertsInBatch+1;
-			pvIndices[2]=nShadowDecalVertsInBatch+2;
-			pvIndices[3]=nShadowDecalVertsInBatch;
-			pvIndices[4]=nShadowDecalVertsInBatch+2;
-			pvIndices[5]=nShadowDecalVertsInBatch+3;
-			pvIndices += 6;
-		}
-
-		shadowDecalIndexBufferD3D->Unlock();
+		pvIndices[0]=batchBaseVert;
+		pvIndices[1]=static_cast<UnsignedShort>(batchBaseVert+1);
+		pvIndices[2]=static_cast<UnsignedShort>(batchBaseVert+2);
+		pvIndices[3]=batchBaseVert;
+		pvIndices[4]=static_cast<UnsignedShort>(batchBaseVert+2);
+		pvIndices[5]=static_cast<UnsignedShort>(batchBaseVert+3);
 
 		Int numPolys = 2;	//2 triangles per decal
 		nShadowDecalPolysInBatch += numPolys;
-
-		nShadowDecalVertsInBuf += numVerts;
 		nShadowDecalVertsInBatch += numVerts;
-
-		nShadowDecalIndicesInBuf += numIndex;
 		return;
 	}
 
@@ -1456,6 +1499,10 @@ Int W3DProjectedShadowManager::renderShadows(RenderInfoClass & rinfo)
 	if (!m_shadowList && !m_decalList)
 		return	projectionCount;	//there are no shadows to render.
 
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6 projected shadow render timer
+	PROFILER_SECTION_NAME("W3DProjectedShadowManager::renderShadows");
+	GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addProjShadowNs);
+
 	W3DProjectedShadow *shadow;
 	static AABoxClass aaBox;
 	static SphereClass sphere;
@@ -1474,12 +1521,15 @@ Int W3DProjectedShadowManager::renderShadows(RenderInfoClass & rinfo)
 		W3DShadowTexture *lastShadowDecalTexture=nullptr;
 		ShadowType lastShadowType = SHADOW_NONE;
 
+		s_terrainShadowStates.batchActive = TRUE;
+		s_terrainShadowStates.saved = FALSE;
 		for( shadow = m_shadowList; shadow; shadow = shadow->m_next )
 		{
 			if (shadow->m_isEnabled && !shadow->m_isInvisibleEnabled)
 			{
 				if (shadow->m_type & SHADOW_DECAL)
 				{
+					restoreTerrainShadowStates(DX8Wrapper::_Get_D3D_Device8());
 					if (lastShadowDecalTexture == nullptr)
 						lastShadowDecalTexture=shadow->m_shadowTexture[0];
 					if (lastShadowType == SHADOW_NONE)
@@ -1569,6 +1619,7 @@ Int W3DProjectedShadowManager::renderShadows(RenderInfoClass & rinfo)
 											//do a more accurate test against W3D render bounding boxes.
 											if (robj->Intersect_AABox(boxtest))
 											{
+												restoreTerrainShadowStates(DX8Wrapper::_Get_D3D_Device8());
 												//Shadow reached a visible object so it needs to be rendered with shadow applied.
 												rinfo.Push_Material_Pass(projector->Peek_Material_Pass());
 												rinfo.Push_Override_Flags(RenderInfoClass::RINFO_OVERRIDE_ADDITIONAL_PASSES_ONLY);
@@ -1584,6 +1635,9 @@ Int W3DProjectedShadowManager::renderShadows(RenderInfoClass & rinfo)
 				}
 			}
 		}
+
+		restoreTerrainShadowStates(DX8Wrapper::_Get_D3D_Device8());
+		s_terrainShadowStates.batchActive = FALSE;
 
 		flushDecals(lastShadowDecalTexture,lastShadowType);	//make sure there are not any unrendered decals left over.
 		TheDX8MeshRenderer.Flush();	//draw all the shadow receiving objects

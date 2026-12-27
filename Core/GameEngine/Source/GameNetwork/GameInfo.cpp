@@ -39,6 +39,7 @@
 #include "Common/Xfer.h"
 #include "GameNetwork/FileTransfer.h"
 #include "GameNetwork/GameInfo.h"
+#include "GeneralsX/AI/AIStrategyRegistry.h"
 #include "GameNetwork/GameSpy/ThreadUtils.h"
 #include "GameNetwork/GameSpy/StagingRoomGameInfo.h"
 #include "GameNetwork/LANAPI.h"						// for testing packet size
@@ -203,7 +204,7 @@ void GameSlot::setMapAvailability( Bool hasMap )
 
 void GameSlot::setState( SlotState state, UnicodeString name, UnsignedInt IP )
 {
-	if (!(isAI() &&  (state == SLOT_EASY_AI || state == SLOT_MED_AI || state == SLOT_BRUTAL_AI || state == SLOT_MAVERICK_AI)))
+	if (!(isAI() && (state == SLOT_EASY_AI || state == SLOT_MED_AI || state == SLOT_BRUTAL_AI || GeneralsX::AI::isCustomAISlotState(state))))
 	{
 		m_color = -1;
 		m_startPos = -1;
@@ -242,12 +243,18 @@ void GameSlot::setState( SlotState state, UnicodeString name, UnsignedInt IP )
 		case SLOT_BRUTAL_AI:
 			m_name = TheGameText->fetch("GUI:HardAI");
 			break;
-		case SLOT_MAVERICK_AI:
-			m_name = UnicodeString(L"Maverick Army");
-			break;
 		case SLOT_CLOSED:
-		default:
 			m_name = TheGameText->fetch("GUI:Closed");
+			break;
+		default:
+			if (const GeneralsX::AI::AIStrategyDescriptor *desc = GeneralsX::AI::findAIStrategyBySlotState(state))
+			{
+				m_name = UnicodeString(desc->displayName);
+			}
+			else
+			{
+				m_name = TheGameText->fetch("GUI:Closed");
+			}
 			break;
 		}
 	}
@@ -263,12 +270,12 @@ Bool GameSlot::isHuman() const
 
 Bool GameSlot::isOccupied() const
 {
-	return m_state == SLOT_PLAYER || m_state == SLOT_EASY_AI || m_state == SLOT_MED_AI || m_state == SLOT_BRUTAL_AI || m_state == SLOT_MAVERICK_AI;
+	return m_state == SLOT_PLAYER || isAI();
 }
 
 Bool GameSlot::isAI() const
 {
-	return m_state == SLOT_EASY_AI || m_state == SLOT_MED_AI || m_state == SLOT_BRUTAL_AI || m_state == SLOT_MAVERICK_AI;
+	return m_state == SLOT_EASY_AI || m_state == SLOT_MED_AI || m_state == SLOT_BRUTAL_AI || GeneralsX::AI::isCustomAISlotState(m_state);
 }
 
 Bool GameSlot::isPlayer( AsciiString userName ) const
@@ -341,21 +348,6 @@ void GameInfo::reset()
 		if (m_slot[i])
 			m_slot[i]->reset();
 	}
-
-	m_preorderMask = 0;
-}
-
-Bool GameInfo::isPlayerPreorder(Int index)
-{
-	if (index >= 0 && index < MAX_SLOTS)
-		return ((m_preorderMask & (1 << index)) != 0);
-	return FALSE;
-}
-
-void GameInfo::markPlayerAsPreorder(Int index)
-{
-	if (index >= 0 && index < MAX_SLOTS)
-		m_preorderMask |= 1 << index;
 }
 
 
@@ -1040,8 +1032,8 @@ static AsciiString buildGameInfoAsciiString(const GameInfo& game, const AsciiStr
 				c = 'E';
 			else if (slot->getState() == SLOT_MED_AI)
 				c = 'M';
-			else if (slot->getState() == SLOT_MAVERICK_AI)
-				c = 'X';
+			else if (const GeneralsX::AI::AIStrategyDescriptor *desc = GeneralsX::AI::findAIStrategyBySlotState(slot->getState()))
+				c = desc->wireCode;
 			else
 				c = 'H';
 			str.format("C%c,%d,%d,%d,%d:", c,
@@ -1536,15 +1528,18 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options, Int simulat
 									//DEBUG_LOG(("ParseAsciiStringToGameInfo - Brutal AI"));
 								}
 								break;
-								case 'X':
-								{
-									newSlot[i].setState(SLOT_MAVERICK_AI);
-								}
-								break;
 								default:
 								{
-									optionsOk = false;
-									DEBUG_LOG(("ParseAsciiStringToGameInfo - Unknown AI, quitting"));
+									const char wireCode = *(slotValue.str() + 1);
+									if (const GeneralsX::AI::AIStrategyDescriptor *desc = GeneralsX::AI::findAIStrategyByWireCode(wireCode))
+									{
+										newSlot[i].setState((SlotState)desc->slotState);
+									}
+									else
+									{
+										optionsOk = false;
+										DEBUG_LOG(("ParseAsciiStringToGameInfo - Unknown AI, quitting"));
+									}
 								}
 								break;
 							}
@@ -1728,7 +1723,7 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options, Int simulat
 		game->setMapContentsMask(mapContentsMask);
 		game->setSeed(seed);
 		// GeneralsX @feature Captain97r 05/12/2026 Bound replay checkpoints using the recorded clock even during a menu preview.
-		game->setCRCInterval(crc, GameInfo::retailCRCInterval * (simulationRate / BaseFps));
+		game->setCRCInterval(crc, GameInfo::crcIntervalForRate(simulationRate));
 		game->setUseStats(useStats);
 		game->setSuperweaponRestriction(restriction);
 		game->setStartingCash(startingCash);
@@ -1746,6 +1741,22 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options, Int simulat
 //----------------------------------------------------------------------------------------------------------
 
 //------------------------- SkirmishGameInfo ---------------------------------------------------------------
+
+void SkirmishGameInfo::restoreOriginalSetup()
+{
+	// TheSuperHackers @fix Caball009 19/03/2026 Random color, position and faction are based on the logical seed. For improved determinism,
+	// restarted games now set the original values so that the games start with the exact same logical seed values as the first time.
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
+		GameSlot* slot = getSlot(i);
+		if (slot->hasSavedOriginalSetup())
+		{
+			slot->setColor(slot->getOriginalColor());
+			slot->setStartPos(slot->getOriginalStartPos());
+			slot->setPlayerTemplate(slot->getOriginalPlayerTemplate());
+		}
+	}
+}
 
 // ------------------------------------------------------------------------------------------------
 /** CRC */
@@ -1768,7 +1779,9 @@ void SkirmishGameInfo::xfer( Xfer *xfer )
 	xfer->xferVersion( &version, currentVersion );
 
 
-	xfer->xferInt(&m_preorderMask);
+	// TheSuperHackers @info The preorder mask is no longer used, but remains in the save data for compatibility.
+	Int obsoletePreorderMask = 0;
+	xfer->xferInt(&obsoletePreorderMask);
 	xfer->xferInt(&m_crcInterval);
 	xfer->xferBool(&m_inGame);
 	xfer->xferBool(&m_inProgress);

@@ -114,10 +114,10 @@ extern "C" void gx_apply_pending_render_resolution();
 #include "GameClient/ClientInstance.h"
 #include "GameClient/FXList.h"
 #include "GameClient/GameClient.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
+#include "Lib/Profile.h"
 
-#ifdef SAGE_USE_NGMP
-#include "GameNetwork/GeneralsOnline/OnlineServices_Manager.h"
-#endif
+#include "GeneralsX/Online/OnlineLifecycle.h"
 #include "GameClient/Keyboard.h"
 #include "GameClient/Shell.h"
 #include "GameClient/GameText.h"
@@ -139,6 +139,8 @@ extern "C" void gx_apply_pending_render_resolution();
 #endif
 
 #include "Common/version.h"
+
+#include <Utility/algorithm_adapter.h>
 
 
 //-------------------------------------------------------------------------------------------------
@@ -283,6 +285,7 @@ GameEngine::GameEngine()
 {
 	// initialize to non garbage values
 	m_logicTimeAccumulator = 0.0f;
+	m_exitCode = 0;
 	m_quitting = FALSE;
 	m_isActive = FALSE;
 }
@@ -303,9 +306,7 @@ GameEngine::~GameEngine()
 	TheGameResultsQueue->endThreads();
 #endif
 
-#ifdef SAGE_USE_NGMP
-	NGMP_OnlineServicesManager::getInstance().shutdown();
-#endif
+	GeneralsX::Online::shutdownOnlineServices();
 
 	// TheSuperHackers @fix helmutbuhler 03/06/2025
 	// Reset all subsystems before deletion to prevent crashing due to cross dependencies.
@@ -737,12 +738,7 @@ void GameEngine::init()
 		initSubsystem(TheUpgradeCenter,"TheUpgradeCenter", MSGNEW("GameEngineSubsystem") UpgradeCenter, &xferCRC, "Data\\INI\\Default\\Upgrade", "Data\\INI\\Upgrade");
 		initSubsystem(TheGameClient,"TheGameClient", createGameClient(), nullptr);
 
-#ifdef SAGE_USE_NGMP
-		if (!TheGlobalData->m_headless)
-		{
-			NGMP_OnlineServicesManager::getInstance().init();
-		}
-#endif
+		GeneralsX::Online::initOnlineServices(TheGlobalData->m_headless != FALSE);
 
 
 	#ifdef DUMP_PERF_STATS///////////////////////////////////////////////////////////////////////////
@@ -1278,7 +1274,7 @@ Int GameEngine::getPendingOfflineLogicFrames(MAYBE_UNUSED UnsignedInt logicTimeQ
 		// TheSuperHackers @tweak xezon 06/08/2025
 		// The logic time step is now decoupled from the render update.
 		const Real targetFrameTime = 1.0f / logicTimeScaleFps;
-		m_logicTimeAccumulator += min(TheFramePacer->getUpdateTime(), targetFrameTime);
+		m_logicTimeAccumulator += std::min(targetFrameTime, TheFramePacer->getUpdateTime());
 
 		if (m_logicTimeAccumulator >= targetFrameTime)
 		{
@@ -1339,9 +1335,14 @@ void GameEngine::update()
 
 			/// @todo Move audio init, update, etc, into GameClient update
 
-			TheAudio->UPDATE();
-			// GeneralsX @build dx8wasm - per-frame client timing span; see GX_TEL_SPAN_* above.
-			{ GX_TEL_SPAN_BEGIN(); TheGameClient->UPDATE(); GX_TEL_SPAN_END("frame.client"); }
+			{
+				GeneralsX::Diagnostics::PerfStats::ScopedTimer timer(GeneralsX::Diagnostics::PerfStats::addAudioUs);
+				TheAudio->UPDATE();
+			}
+			{
+				GeneralsX::Diagnostics::PerfStats::ScopedTimer timer(GeneralsX::Diagnostics::PerfStats::addClientUs);
+				{ GX_TEL_SPAN_BEGIN(); TheGameClient->UPDATE(); GX_TEL_SPAN_END("frame.client"); }
+			}
 			TheMessageStream->propagateMessages();
 
 			if (TheNetwork != nullptr)
@@ -1349,73 +1350,71 @@ void GameEngine::update()
 				TheNetwork->UPDATE();
 			}
 
-#ifdef SAGE_USE_NGMP
-			if (!TheGlobalData->m_headless)
-			{
-				NGMP_OnlineServicesManager::getInstance().update();
-			}
-#endif
+			GeneralsX::Online::updateOnlineServices(TheGlobalData->m_headless != FALSE);
 		}
 
 		// TheSuperHackers @info Ignores frozen time because the script engine needs updating in the logic update regardless.
 		// GeneralsX @feature Codex 26/11/2026 Service each offline tick due between renders; lockstep grants one at a time.
 		const Int pendingFrames = getPendingLogicFrames(FramePacer::IgnoreFrozenTime);
 		const GameMode mode = TheGameLogic->getGameMode();
-		for (Int i = 0; i < pendingFrames; ++i)
 		{
-			if (i > 0)
+			GeneralsX::Diagnostics::PerfStats::ScopedTimer timer(GeneralsX::Diagnostics::PerfStats::addLogicUs);
+			for (Int i = 0; i < pendingFrames; ++i)
 			{
-				if (TheGameLogic->hasUpdated())
-					TheParticleSystemManager->UPDATE();
-				TheMessageStream->propagateMessages();
-				TheGameLogic->preUpdate();
-				TheFramePacer->setTimeFrozen(isTimeFrozen());
-				TheFramePacer->setGameHalted(isGameHalted());
-				if (TheFramePacer->isGameHalted())
+				if (i > 0)
+				{
+					if (TheGameLogic->hasUpdated())
+						TheParticleSystemManager->UPDATE();
+					TheMessageStream->propagateMessages();
+					TheGameLogic->preUpdate();
+					TheFramePacer->setTimeFrozen(isTimeFrozen());
+					TheFramePacer->setGameHalted(isGameHalted());
+					if (TheFramePacer->isGameHalted())
+						break;
+				}
+#ifdef __EMSCRIPTEN__
+				// Under -stress, isolate pure sim (logic) time from the render-inclusive frame so
+				// CPU-logic growth stays visible even when software rendering dominates wall-clock.
+				if (TheGlobalData && TheGlobalData->m_wasmStressSkirmish) {
+					double lt0 = emscripten_get_now();
+					{ GX_TEL_SPAN_BEGIN(); TheGameLogic->UPDATE(); GX_TEL_SPAN_END("frame.logic"); }
+					g_wasmStressLogicMs = emscripten_get_now() - lt0;
+				} else
+				if (TheGlobalData && TheGlobalData->m_wasmAIvsAI) {
+					// Dataset: time every logic frame for the match summary (slowest frames, percentiles).
+					const double at0 = emscripten_get_now();
+					{ GX_TEL_SPAN_BEGIN(); TheGameLogic->UPDATE(); GX_TEL_SPAN_END("frame.logic"); }
+					DatasetDump_logicFrameTime(emscripten_get_now() - at0);
+				} else
+#endif
+				{ GX_TEL_SPAN_BEGIN(); TheGameLogic->UPDATE(); GX_TEL_SPAN_END("frame.logic"); }
+
+				// GeneralsX @build dx8wasm — the simulation frame number, sampled after the
+				// update that advanced it. Emitted once here rather than inside each branch
+				// above so the -stress path and the normal path cannot diverge.
+				//
+				// Why a gauge and not a span attribute: this is the only signal that makes a
+				// saved-game restore *provable* from outside the engine. m_frame only ever
+				// advances during play, so a single backwards step is a reset — and a load is
+				// the one thing in normal play that resets it. Every timing-derived
+				// alternative was tried and lied (see generals-dx8wasm
+				// docs/HARNESS-TRAPS.md §1): a restore is a blocking load with no
+				// logic frames at all, not one slow frame, and the ring's own batching means
+				// arrival gaps say nothing about when the engine stopped.
+				GX_TEL_GAUGE("logic.frame", TheGameLogic->getFrame());
+#ifdef __EMSCRIPTEN__
+				// Dataset (R1): -statedump playback state. Inert without the flag.
+				DatasetDump_afterLogicFrame();
+#endif
+
+				if (!TheFramePacer->isTimeFrozen())
+				{
+					TheGameClient->step();
+				}
+				if (i + 1 < pendingFrames && (m_quitting || TheNetwork || TheGameLogic->getGameMode() != mode ||
+					(!TheGameLogic->hasUpdated() && !TheFramePacer->isTimeFrozen())))
 					break;
 			}
-#ifdef __EMSCRIPTEN__
-			// Under -stress, isolate pure sim (logic) time from the render-inclusive frame so
-			// CPU-logic growth stays visible even when software rendering dominates wall-clock.
-			if (TheGlobalData && TheGlobalData->m_wasmStressSkirmish) {
-				double lt0 = emscripten_get_now();
-				{ GX_TEL_SPAN_BEGIN(); TheGameLogic->UPDATE(); GX_TEL_SPAN_END("frame.logic"); }
-				g_wasmStressLogicMs = emscripten_get_now() - lt0;
-			} else
-			if (TheGlobalData && TheGlobalData->m_wasmAIvsAI) {
-				// Dataset: time every logic frame for the match summary (slowest frames, percentiles).
-				const double at0 = emscripten_get_now();
-				{ GX_TEL_SPAN_BEGIN(); TheGameLogic->UPDATE(); GX_TEL_SPAN_END("frame.logic"); }
-				DatasetDump_logicFrameTime(emscripten_get_now() - at0);
-			} else
-#endif
-			{ GX_TEL_SPAN_BEGIN(); TheGameLogic->UPDATE(); GX_TEL_SPAN_END("frame.logic"); }
-
-			// GeneralsX @build dx8wasm — the simulation frame number, sampled after the
-			// update that advanced it. Emitted once here rather than inside each branch
-			// above so the -stress path and the normal path cannot diverge.
-			//
-			// Why a gauge and not a span attribute: this is the only signal that makes a
-			// saved-game restore *provable* from outside the engine. m_frame only ever
-			// advances during play, so a single backwards step is a reset — and a load is
-			// the one thing in normal play that resets it. Every timing-derived
-			// alternative was tried and lied (see generals-dx8wasm
-			// docs/HARNESS-TRAPS.md §1): a restore is a blocking load with no
-			// logic frames at all, not one slow frame, and the ring's own batching means
-			// arrival gaps say nothing about when the engine stopped.
-			GX_TEL_GAUGE("logic.frame", TheGameLogic->getFrame());
-#ifdef __EMSCRIPTEN__
-			// Dataset (R1): -statedump playback state. Inert without the flag.
-			DatasetDump_afterLogicFrame();
-#endif
-
-			if (!TheFramePacer->isTimeFrozen())
-			{
-				TheGameClient->step();
-			}
-			if (i + 1 < pendingFrames && (m_quitting || TheNetwork || TheGameLogic->getGameMode() != mode ||
-				(!TheGameLogic->hasUpdated() && !TheFramePacer->isTimeFrozen())))
-				break;
 		}
 	}
 }
@@ -1593,6 +1592,9 @@ static void wasm_engine_frame()
 
 void GameEngine::executeFrame()
 {
+	PROFILER_SECTION_NAME("GameEngine::executeFrame");
+	const bool perfEnabled = GeneralsX::Diagnostics::PerfStats::isEnabled();
+	const auto perfFrameStart = perfEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 #if defined(RTS_DEBUG)
 	static const DWORD startTime = timeGetTime() / 1000;
 #endif
@@ -1664,6 +1666,12 @@ void GameEngine::executeFrame()
 		// laggy (hard to click moving units) even though the fixed 30 Hz simulation is unchanged.
 		// See RenderFpsPreset::s_fpsValues in FrameRateLimit.cpp for the full explanation.
 		TheFramePacer->update();
+
+		if (perfEnabled)
+		{
+			const auto perfUs = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - perfFrameStart).count();
+			GeneralsX::Diagnostics::PerfStats::endFrame(perfUs > 0 ? static_cast<uint64_t>(perfUs) : 0u);
+		}
 
 		// NOTE: TheDisplay->draw() is called via TheGameClient->UPDATE() above.
 		// GameClient::update() dispatches TheDisplay->DRAW() each frame.

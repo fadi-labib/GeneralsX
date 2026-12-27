@@ -185,6 +185,7 @@ public:
 	static W3DAssetManager *m_assetManager;		///< W3D asset manager
 
 	void drawFPSStats();								///< draw the fps on the screen
+	void drawFpsOverlay();								///< draw compact release FPS/ms/draw-call overlay
 	virtual Real getAverageFPS() override;						///< return the average FPS.
 	virtual Real getLow1PercentFPS() override;					///< return the 1% low FPS.
 	virtual Real getCurrentFPS() override;						///< return the current FPS.
@@ -229,6 +230,16 @@ protected:
 	DrawImageMode m_batchMode;
 	Bool m_batchGrayscale;
 	Bool m_batchNeedsInit;
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Cache UI texture lookups within a single 2D batch
+	enum { MAX_BATCH_TEXTURE_CACHE = 16 };
+	struct BatchTextureCacheEntry
+	{
+		AsciiString filename;
+		TextureClass *texture;
+	};
+	BatchTextureCacheEntry m_batchTexCache[MAX_BATCH_TEXTURE_CACHE];
+	Int m_batchTexCacheCount;
+	void clearBatchTextureCache();
 
 #if defined(RTS_DEBUG)
 	Int64 m_timerAtCumuFPSStart;
@@ -263,6 +274,8 @@ protected:
 
 	DisplayString *m_displayStrings[DisplayStringCount];
 	DisplayString *m_benchmarkDisplayString;
+	DisplayString *m_fpsOverlayString;
+	UnsignedInt m_lastFpsOverlayUpdateMs;
 	DisplayString *m_cinematicDisplayString;
 
 	W3DDebugDisplay *m_nativeDebugDisplay;		///< W3D specific debug display interface

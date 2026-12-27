@@ -18,41 +18,17 @@
 
 #pragma once
 
-class PathfindCell;
-
-#if RETAIL_COMPATIBLE_PATHFINDING
-class PathfindCellInfo;
-
-// GeneralsX @performance Remembers the last open-list entry of every total cost, so the retail insertion
-// sort finds its position without walking the list. It never decides an order of its own: the position is the
-// one the walk ends at, behind the last entry whose cost is not higher. Whenever the list may not be what the
-// index expects, the index is dropped and the caller walks the list as before.
-class PathfindOpenListIndex
-{
-public:
-	static void begin();	///< the open list is empty: start over
-	static void invalidate() { s_valid = false; }
-	static Bool isValid() { return s_valid; }
-	static UnsignedInt getCount() { return s_count; }
-	static Bool isTracked( const PathfindCellInfo *info );
-	static void add( PathfindCellInfo *info );		///< info was linked behind all entries of the same cost
-	static void remove( PathfindCellInfo *info );	///< info is about to be unlinked
-	static void forget( PathfindCellInfo *info );	///< info is about to be reused or freed, without having been unlinked
-	static PathfindCellInfo *findLastNotAbove( UnsignedInt cost );	///< last entry with a cost <= the given one
-
-private:
-	static Bool s_valid;
-	static UnsignedInt s_stamp;		///< identifies the current list; entries of older lists carry other stamps
-	static UnsignedInt s_count;
-};
+#if !RETAIL_COMPATIBLE_PATHFINDING
+#undef RETAIL_COMPATIBLE_PATHFINDING_ALLOCATION
 #endif
+
+class PathfindCell;
+class PathfindOpenList;
 
 class PathfindCellInfo
 {
 	friend class PathfindCell;
-#if RETAIL_COMPATIBLE_PATHFINDING
-	friend class PathfindOpenListIndex;
-#endif
+	friend class PathfindOpenList;
 public:
 #if RETAIL_COMPATIBLE_PATHFINDING
 	static void forceCleanPathFindCellInfos();
@@ -68,17 +44,14 @@ protected:
 	static PathfindCellInfo *s_firstFree;							///<
 
 
-	PathfindCellInfo *m_nextOpen, *m_prevOpen;						///< for A* "open" list, shared by closed list
+	PathfindCellInfo *m_nextOpen, *m_prevOpen;						///< for A* "closed" list
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7.2 intrusive index into PathfindOpenList 4-ary heap (-1 if not in open list)
+	Int m_openHeapIndex;
 
 	PathfindCellInfo *m_pathParent;												///< "parent" cell from pathfinder
 	PathfindCell *m_cell;															///< Cell this info belongs to currently.
 
 	UnsignedShort m_totalCost, m_costSoFar;	///< cost estimates for A* search
-
-#if RETAIL_COMPATIBLE_PATHFINDING
-	UnsignedInt m_openListStamp;	///< PathfindOpenListIndex: the list this is tracked in, 0 for none
-	UnsignedInt m_openListCost;		///< PathfindOpenListIndex: the total cost it was inserted with
-#endif
 
 	/// have to include cell's coordinates, since cells are often accessed via pointer only
 	ICoord2D m_pos;

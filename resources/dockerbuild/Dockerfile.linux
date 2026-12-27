@@ -63,6 +63,9 @@ RUN apt-get update -qq && \
         libgl1-mesa-dev \
         libgles2-mesa-dev \
         libegl1-mesa-dev \
+        libvulkan-dev \
+        libshaderc-dev \
+        glslc \
         libdbus-1-dev \
         libibus-1.0-dev \
         libudev-dev \
@@ -71,6 +74,8 @@ RUN apt-get update -qq && \
         libwayland-dev \
         libdecor-0-dev \
         liburing-dev \
+        qt6-base-dev \
+        libqt6svg6-dev \
         && \
     rm -rf /var/lib/apt/lists/*
 

@@ -409,7 +409,7 @@ void GameTextManager::init()
 				if ( parseCSF(csfFile.str(), m_fallbackStringInfo, fallbackCount, fallbackMaxLabelLen, 1) )
 				{
 					m_fallbackTextCount = fallbackCount;
-					m_maxLabelLen = max(m_maxLabelLen, fallbackMaxLabelLen);
+					m_maxLabelLen = std::max(m_maxLabelLen, fallbackMaxLabelLen);
 
 					m_fallbackStringLUT = NEW StringLookUp[m_fallbackTextCount];
 
@@ -1552,6 +1552,22 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 			return s_postProc;
 		}
 
+		if ( stricmp(label, "GUI:ShowFPS") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_showFps(L"Show FPS & Performance Overlay");
+			return s_showFps;
+		}
+
+		if ( stricmp(label, "GUI:PerformancePreset") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_perfPreset(L"Low-End Hardware Preset");
+			return s_perfPreset;
+		}
+
 		// GeneralsX @feature fbraz3 20/11/2026 Label for Command+Left-Click-Drag map panning option
 		if ( stricmp(label, "GUI:CommandDragScroll") == 0 )
 		{
@@ -1660,6 +1676,30 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 			return s_playAudioInBackground;
 		}
 
+		if ( stricmp(label, "GUI:GraphicsDriverLabel") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_graphicsDriverLabel(L"GRAPHICS DRIVER");
+			return s_graphicsDriverLabel;
+		}
+
+		if ( stricmp(label, "GUI:GraphicsDriverActive") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_graphicsDriverActive(L"Active Driver");
+			return s_graphicsDriverActive;
+		}
+
+		if ( stricmp(label, "GUI:GraphicsDriverRestartNote") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_graphicsDriverNote(L"Changing the graphics driver requires restarting the game.");
+			return s_graphicsDriverNote;
+		}
+
 		if ( stricmp(label, "GUI:ControlsOptions") == 0 )
 		{
 			if ( exists )
@@ -1674,6 +1714,48 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 				*exists = TRUE;
 			static UnicodeString s_controlsEmpty(L"No platform-specific control options are available on this OS.");
 			return s_controlsEmpty;
+		}
+
+		// GeneralsX @feature Captain97r 12/12/2026 Supply labels for the single-player simulation rate selector.
+		if ( stricmp(label, "GUI:GeneralsXTabGameplay") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_tabGameplay(L"GAMEPLAY");
+			return s_tabGameplay;
+		}
+
+		if ( stricmp(label, "GUI:SimulationSettings") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_simulationSettings(L"SIMULATION SETTINGS");
+			return s_simulationSettings;
+		}
+
+		if ( stricmp(label, "GUI:SimulationRate") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_simulationRate(L"SIMULATION RATE");
+			return s_simulationRate;
+		}
+
+		// GeneralsX @bugfix Captain97r 20/12/2026 Explain why the selected rate could not be saved.
+		if ( stricmp(label, "GUI:ErrorSavingSettings") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_errorSavingSettings(L"Could not save your settings. Check that the game can write to Options.ini and try again.");
+			return s_errorSavingSettings;
+		}
+
+		if ( stricmp(label, "GUI:SimulationRateNote") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_simulationRateNote(L"Applies to new single-player games and LAN games you host.");
+			return s_simulationRateNote;
 		}
 
 		// string not found

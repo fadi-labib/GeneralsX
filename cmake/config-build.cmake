@@ -3,29 +3,23 @@ option(RTS_BUILD_CORE_TOOLS "Build core tools" ON)
 option(RTS_BUILD_CORE_EXTRAS "Build core extra tools/tests" OFF)
 option(RTS_BUILD_ZEROHOUR "Build Zero Hour code." ON)
 option(RTS_BUILD_GENERALS "Build Generals code." ON)
-option(RTS_BUILD_OPTION_PROFILE "Build code with the \"Profile\" configuration." OFF)
-option(RTS_BUILD_OPTION_PROFILE_TRACY "Build code with Tracy profiling enabled." OFF)
 option(RTS_BUILD_OPTION_DEBUG "Build code with the \"Debug\" configuration." OFF)
 option(RTS_BUILD_OPTION_ASAN "Build code with Address Sanitizer." OFF)
 # GeneralsX @feature dx8wasm - UndefinedBehaviorSanitizer, usable alone or with ASAN (clang/emcc only).
 option(RTS_BUILD_OPTION_TSAN "Build code with Thread Sanitizer (native only)." OFF)
 option(RTS_BUILD_OPTION_UBSAN "Build code with Undefined Behavior Sanitizer." OFF)
+option(RTS_BUILD_OPTION_LTO "Enable ThinLTO / Link-Time Optimization for Release/RelWithDebInfo builds" OFF)
 option(RTS_BUILD_OPTION_VC6_FULL_DEBUG "Build VC6 with full debug info." OFF)
 option(RTS_BUILD_OPTION_FFMPEG "Enable FFmpeg support" OFF)
 option(RTS_BUILD_OPTION_DEEP_CRC "Enable deep CRC snapshots on sync mismatch" ON)
 # GeneralsX @feature Codex 26/11/2026 Select the simulation tick rate for both game executables.
-option(RTS_EXPERIMENTAL_60HZ_SIMULATION "Use 60 Hz for new games and recordings" OFF)
+option(RTS_EXPERIMENTAL_60HZ_SIMULATION "Use 60 Hz for multiplayer and as the single-player default" OFF)
 
 # Linux/macOS audio and windowing options
 option(SAGE_USE_SDL3 "Use SDL3 for windowing/input (Linux/macOS)" OFF)
 option(SAGE_USE_OPENAL "Use OpenAL for audio backend (Linux/macOS) [LEGACY/DEPRECATED]" OFF)
 option(SAGE_USE_MINIAUDIO "Use MiniAudio for audio backend (Linux/macOS)" OFF)
 option(SAGE_USE_GAMESPY "Enable legacy GameSpy networking" ON)
-option(SAGE_USE_WEBGPU "Use WebGPU through Emscripten" OFF)
-
-if(SAGE_USE_WEBGPU AND NOT EMSCRIPTEN)
-    message(FATAL_ERROR "SAGE_USE_WEBGPU requires the Emscripten toolchain")
-endif()
 
 # GeneralsX @feature BenderAI 21/04/2026 In-game update checker via GitHub Releases API (SDL3+libcurl builds only)
 # Default ON when SDL3 is enabled, but only if the user has not explicitly set SAGE_UPDATE_CHECK.
@@ -34,8 +28,7 @@ if(NOT DEFINED CACHE{SAGE_UPDATE_CHECK})
     set(SAGE_UPDATE_CHECK "${SAGE_USE_SDL3}" CACHE BOOL "Enable in-game update check via GitHub Releases API")
 endif()
 
-# macOS port option (Phase 5)
-option(SAGE_USE_MOLTENVK "Use MoltenVK for Vulkan on macOS (Phase 5 macOS port)" OFF)
+# Note: SAGE_USE_DX8, SAGE_USE_MOLTENVK, SAGE_USE_WEBGPU, and SAGE_GFX_* are declared in cmake/graphics-options.cmake.
 
 # SagePatch — optional QoL features for casual play (screenshot, cursor lock,
 # brightness, camera/scroll INI overrides). Compiles to a separate shared lib
@@ -53,20 +46,27 @@ add_feature_info(CoreTools RTS_BUILD_CORE_TOOLS "Build Core Mod Tools")
 add_feature_info(CoreExtras RTS_BUILD_CORE_EXTRAS "Build Core Extra Tools/Tests")
 add_feature_info(ZeroHourStuff RTS_BUILD_ZEROHOUR "Build Zero Hour code")
 add_feature_info(GeneralsStuff RTS_BUILD_GENERALS "Build Generals code")
-add_feature_info(ProfileBuild RTS_BUILD_OPTION_PROFILE "Building as a \"Profile\" build")
 add_feature_info(DebugBuild RTS_BUILD_OPTION_DEBUG "Building as a \"Debug\" build")
 add_feature_info(AddressSanitizer RTS_BUILD_OPTION_ASAN "Building with address sanitizer")
 add_feature_info(UndefinedBehaviorSanitizer RTS_BUILD_OPTION_UBSAN "Building with undefined behavior sanitizer")
 add_feature_info(ThreadSanitizer RTS_BUILD_OPTION_TSAN "Building with thread sanitizer")
+add_feature_info(LinkTimeOptimization RTS_BUILD_OPTION_LTO "Enable ThinLTO / Link-Time Optimization for Release/RelWithDebInfo builds")
 add_feature_info(Vc6FullDebug RTS_BUILD_OPTION_VC6_FULL_DEBUG "Building VC6 with full debug info")
 add_feature_info(FFmpegSupport RTS_BUILD_OPTION_FFMPEG "Building with FFmpeg support")
 add_feature_info(DeepCRC RTS_BUILD_OPTION_DEEP_CRC "Enable deep CRC snapshots on sync mismatch")
-add_feature_info(Experimental60HzSimulation RTS_EXPERIMENTAL_60HZ_SIMULATION "Use 60 Hz for new games and recordings")
+add_feature_info(Experimental60HzSimulation RTS_EXPERIMENTAL_60HZ_SIMULATION "Use 60 Hz for multiplayer and as the single-player default")
 add_feature_info(SDL3Windowing SAGE_USE_SDL3 "Using SDL3 for windowing (Linux/macOS)")
 add_feature_info(OpenALAudio SAGE_USE_OPENAL "Using OpenAL for audio (Legacy/Deprecated)")
 add_feature_info(MiniAudioAudio SAGE_USE_MINIAUDIO "Using MiniAudio for audio (Linux/macOS - Primary)")
 add_feature_info(GameSpySupport SAGE_USE_GAMESPY "Using legacy GameSpy networking")
-add_feature_info(WebGPURenderer SAGE_USE_WEBGPU "Using WebGPU renderer through Emscripten")
+add_feature_info(DXVKGraphics SAGE_GFX_DXVK "Using DXVK graphics driver (Direct3D 8 -> Vulkan)")
+add_feature_info(D3D8To9Graphics SAGE_GFX_D3D8TO9 "Using embedded d3d8to9 graphics driver (Direct3D 8 -> Direct3D 9)")
+add_feature_info(D3D11Graphics SAGE_GFX_D3D11 "Native Windows Direct3D 11 graphics driver")
+add_feature_info(D3D8NativeGraphics SAGE_GFX_D3D8_NATIVE "Using native Windows Direct3D 8 (D3D8.DLL) graphics driver")
+add_feature_info(OpenGLGraphics SAGE_GFX_OPENGL "Using native OpenGL 3.3 Core graphics driver")
+add_feature_info(MetalGraphics SAGE_GFX_METAL "Native macOS Metal graphics driver")
+add_feature_info(VulkanGraphics SAGE_GFX_VULKAN "Native Vulkan 1.1+ graphics driver")
+add_feature_info(WebGPURenderer SAGE_GFX_WEBGPU "Using WebGPU renderer through Emscripten")
 add_feature_info(UpdateCheck SAGE_UPDATE_CHECK "In-game update check via GitHub Releases API")
 add_feature_info(SagePatch RTS_BUILD_OPTION_SAGE_PATCH "Build SagePatch QoL extras (macOS)")
 add_feature_info(Tests RTS_BUILD_OPTION_TESTS "Building the unit tests")
@@ -120,7 +120,7 @@ if(UNIX AND NOT EMSCRIPTEN)
     target_compile_definitions(core_config INTERFACE _UNIX)
     # Ubuntu 24.04+ and macOS have strlcpy/strlcat/wcslcpy/wcslcat in libc
     # GeneralsX @TheSuperHackers @build BenderAI 11/02/2026 Added guards for glibc 2.38+
-    target_compile_definitions(core_config INTERFACE
+    target_compile_definitions(core_config INTERFACE 
         HAVE_STRLCPY HAVE_STRLCAT HAVE_WCSLCPY HAVE_WCSLCAT)
 elseif(EMSCRIPTEN)
     # GeneralsX @build dx8wasm - emscripten's musl has strlcpy/strlcat but NOT the
@@ -131,10 +131,6 @@ if(RTS_BUILD_OPTION_DEBUG)
     target_compile_definitions(core_config INTERFACE RTS_DEBUG WWDEBUG DEBUG)
 else()
     target_compile_definitions(core_config INTERFACE RTS_RELEASE NDEBUG)
-endif()
-
-if(RTS_BUILD_OPTION_PROFILE)
-    target_compile_definitions(core_config INTERFACE RTS_PROFILE_LEGACY)
 endif()
 # Define a dummy Tracy target when the build option is disabled.
 if(RTS_BUILD_OPTION_PROFILE_TRACY)
@@ -166,9 +162,7 @@ if(SAGE_UPDATE_CHECK)
 endif()
 
 # GeneralsX @feature GeneralsOnline NGMP protocol option
-# GeneralsX @build dx8wasm - off in the browser: NGMP needs libcurl and native sockets, and the web
-# build has its own WebRTC lobby (generals-dx8wasm web-mp/).
-if(IS_VS6_BUILD OR EMSCRIPTEN)
+if(IS_VS6_BUILD)
     option(SAGE_USE_NGMP "Use NGMP (GeneralsOnline) multiplayer protocol" OFF)
 else()
     option(SAGE_USE_NGMP "Use NGMP (GeneralsOnline) multiplayer protocol" ON)
@@ -183,9 +177,46 @@ if(SAGE_USE_GAMESPY)
     target_compile_definitions(core_config INTERFACE SAGE_USE_GAMESPY)
 endif()
 
-if(SAGE_USE_WEBGPU)
-    target_compile_definitions(core_config INTERFACE SAGE_USE_WEBGPU)
+if(SAGE_GFX_DXVK)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_DXVK)
+endif()
+
+if(SAGE_GFX_D3D8TO9)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_D3D8TO9)
+endif()
+
+if(SAGE_GFX_D3D11)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_D3D11)
+endif()
+
+if(SAGE_GFX_D3D8_NATIVE)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_D3D8_NATIVE)
+endif()
+
+if(SAGE_GFX_OPENGL)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_OPENGL)
+endif()
+
+if(SAGE_GFX_METAL)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_METAL)
+endif()
+
+if(SAGE_GFX_VULKAN)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_VULKAN)
+endif()
+
+if(EMSCRIPTEN)
+    target_link_libraries(core_config INTERFACE emscripten_runtime)
+endif()
+
+if(SAGE_GFX_WEBGPU)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_WEBGPU SAGE_USE_WEBGPU)
     target_link_libraries(core_config INTERFACE webgpu_runtime)
+endif()
+
+if(SAGE_GFX_WEBGL2)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_WEBGL2)
+    target_link_libraries(core_config INTERFACE webgl2_runtime)
 endif()
 
 if(SAGE_USE_GLM)
@@ -204,7 +235,7 @@ endif()
 
 # macOS MoltenVK detection (Phase 5)
 # GeneralsX @build BenderAI 24/02/2026 - Phase 5 macOS port
-if(APPLE AND SAGE_USE_MOLTENVK)
+if(APPLE AND SAGE_USE_MOLTENVK AND SAGE_GFX_DXVK)
     find_package(Vulkan REQUIRED COMPONENTS MoltenVK)
     if(NOT Vulkan_FOUND)
         message(FATAL_ERROR "MoltenVK not found. Install from https://vulkan.lunarg.com/sdk/home#mac (LunarG installer to ~/VulkanSDK/<version>/macOS)")

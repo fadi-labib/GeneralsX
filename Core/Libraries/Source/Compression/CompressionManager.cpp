@@ -35,6 +35,8 @@
 #include "EAC/huffcodex.h"
 #include "EAC/refcodex.h"
 
+#include <Utility/algorithm_adapter.h>
+
 
 // TheSuperHackers @todo Recover debug logging in this file?
 #define DEBUG_LOG(x)
@@ -306,7 +308,7 @@ Int CompressionManager::decompressData( void *srcVoid, Int srcLen, void *destVoi
 	if (compType == COMPRESSION_REFPACK)
 	{
 		Int slen = srcLen - 8;
-		Int ret = REF_decode(dest, src+8, &slen);
+		Int ret = REF_decode_bounded(dest, destLen, src+8, slen, &slen);
 		if (ret)
 			return ret;
 		else
@@ -468,8 +470,8 @@ void DoCompressTest()
 			CompData d = cd->second;
 
 			Real ratio = d.compressedSize[i]/(Real)d.origSize;
-			maxCompression = min(maxCompression, ratio);
-			minCompression = max(minCompression, ratio);
+			maxCompression = std::min(ratio, maxCompression);
+			minCompression = std::max(ratio, minCompression);
 
 			totalUncompressedBytes += d.origSize;
 			totalCompressedBytes += d.compressedSize[i];

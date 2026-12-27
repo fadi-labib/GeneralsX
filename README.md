@@ -40,18 +40,18 @@
 
 - 🌐 **Cross-Play Online Multiplayer**: Native online matchmaking and lobbies powered by **GeneralsOnline (NGMP)**. Play seamlessly across **macOS, Linux, and Windows** without GameSpy, Hamachi, or VLAN tools.
 - 💻 **Native Modern Performance**: Runs natively on **macOS** (Apple Silicon), **Linux** (x86_64), and **Windows**. No legacy 32-bit baggage.
-- 🌋 **Modern Graphics**: Replaces the ancient DirectX 8 backend with Vulkan translation via DXVK for smooth performance on modern monitors and GPUs.
+- 🌋 **Modular Modern Graphics**: Replaces the legacy DirectX 8 backend with native **Direct3D 11** (Windows), **Metal** (macOS), **Vulkan** (Linux), and **WebGPU / WebGL2** (browser) drivers, plus runtime-selectable **DXVK**, **OpenGL 3.3**, and **d3d8to9** fallbacks.
 - 🔊 **Updated Audio & Video**: Crystal-clear cross-platform audio powered by **MiniAudio** and full video cinematics support via FFmpeg.
 - 🎯 **100% Retail Compatibility**: Full support for original singleplayer campaigns, Skirmish vs AI, replays, and community mods.
-- 📦 **Generals & Zero Hour**: Play both the base game and the expansion from a unified, modern codebase.
-- 🌍 **Play in Your Browser**: Play **Command & Conquer: Generals Zero Hour** single-player (campaigns and Skirmish vs AI) directly in a WebGPU-capable browser at **[play.generalsx.org](https://play.generalsx.org/)** (WebAssembly + WebGPU) — no desktop installer required.
+- 📦 **Generals, Zero Hour & WorldBuilderX**: Play both the base game and the expansion from a unified modern codebase, alongside the cross-platform Qt 6 **WorldBuilderX** map editor.
+- 🌍 **Play in Your Browser**: Play **Command & Conquer: Generals Zero Hour** single-player (campaigns and Skirmish vs AI) directly in your browser at **[play.generalsx.org](https://play.generalsx.org/)** (WebAssembly + WebGPU / WebGL2) — no desktop installer required.
 
 ---
 
 ## 🚀 Getting Started
 
 ### 🌍 Play in Your Browser (Zero Hour — Single-Player)
-No desktop installer needed — you can play **Command & Conquer: Generals Zero Hour** single-player (campaigns and Skirmish vs AI) directly in your browser via WebAssembly + WebGPU:
+No desktop installer needed — you can play **Command & Conquer: Generals Zero Hour** single-player (campaigns and Skirmish vs AI) directly in your browser via WebAssembly + WebGPU / WebGL2:
 
 * 🎮 **[Play Zero Hour at play.generalsx.org](https://play.generalsx.org/)** – Instant browser play (requires your own original game data files; multiplayer is currently desktop-only)
 
@@ -87,6 +87,10 @@ The flexibility and modern foundation of GeneralsX have enabled several communit
 GeneralsX uses CMake with predefined presets for supported platforms:
 
 ```bash
+# Windows (x64, MSVC + vcpkg)
+cmake --preset win64
+cmake --build build/win64 --config RelWithDebInfo --target z_generals
+
 # macOS (Apple Silicon)
 cmake --preset macos-vulkan
 cmake --build build/macos-vulkan --target z_generals
@@ -96,20 +100,31 @@ cmake --preset linux64-deploy
 cmake --build build/linux64-deploy --target z_generals
 ```
 
-Generals and Zero Hour use a 30 Hz simulation by default. To build the experimental
-60 Hz version in a separate directory, add the option when configuring CMake.
+In Generals and Zero Hour, open **GeneralsX > Gameplay > Simulation Rate** to choose
+30 or 60 Hz for new single-player games and LAN games you host. Switch between games without
+restarting. The setting is independent of the render cap and skirmish game speed.
+For normal speed, leave `TickRate` at its default of 30 in `Skirmish.ini` or
+`Options.ini`. The skirmish slider controls the rendering limit. Set it to
+60 FPS or higher to see the smoother movement at 60 Hz.
+
+The default is 30 Hz. To build with a 60 Hz default and 60 Hz online games,
+add the following CMake option.
 
 ```sh
 cmake --preset linux64-deploy -B build/linux64-60hz -DRTS_EXPERIMENTAL_60HZ_SIMULATION=ON
 cmake --build build/linux64-60hz --target z_generals g_generals
 ```
 
-The selected rate applies to new games and recordings. Multiplayer peers need matching
-builds, including private GeneralsOnline games. LAN checks the rate when joining.
-Saves require a build with the same simulation rate. Either build can play retail
-30 Hz and same-edition 60 Hz replays. Playback selects the clock from the replay
-header and restores the build default when the replay world closes. See the
-[replay verification instructions](Tests/Replays/README.md).
+The LAN list shows each host's rate. Joining a room, including through Direct
+Connect, uses that rate for the match and its replay. Your own preference stays
+unchanged. Fixed-rate clients need a room at their rate and compatible game
+files. GeneralsOnline still uses the build rate.
+
+Both builds load retail 30 Hz and same-edition 60 Hz saves and replays. Each file
+selects its own simulation rate without changing the preference for new games.
+The load menus show both rates. The game keeps 30 Hz saves and recordings in
+`Save` and `Replays`, and 60 Hz files in `60HzSave` and `Replays60Hz`.
+See the [replay verification instructions](Tests/Replays/README.md).
 
 For complete prerequisites, Docker workflows, and packaging guides, check the Wiki:
 - 📖 [Building on macOS Guide](https://github.com/fbraz3/GeneralsX/wiki/Building-on-macOS)

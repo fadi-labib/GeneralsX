@@ -67,6 +67,8 @@ public:
 	void setOnlineIPAddress(AsciiString IP);
 	void setLANIPAddress(UnsignedInt IP);
 	void setOnlineIPAddress(UnsignedInt IP);
+	// GeneralsX @feature sam27697 20/12/2026 Peer addresses that receive LAN lobby traffic by unicast (issue #432).
+	AsciiString getLANDiscoveryPeers() const;
 	Bool getArchiveReplaysEnabled() const;
 	Bool getAlternateMouseModeEnabled();
 	Bool getRightMouseScrollWithAlternateMouseEnabled() const;
@@ -154,6 +156,9 @@ public:
 	Real getGameWindowTransitionSpeedMultiplier() const;
 	// GeneralsX @feature felipebraz 17/09/2026 Skirmish simulation tick rate configuration (#281)
 	Int getSkirmishTickRate() const;
+	// GeneralsX @feature Captain97r 12/12/2026 Set the simulation rate for new offline games independently of skirmish speed.
+	Int getNativeSimulationRate() const;
+	void setNativeSimulationRate(Int rate);
 
 	// GeneralsX @feature fbraz3 08/10/2026 Enhanced graphics & lighting options
 	Bool getAdvancedShadows(Bool defaultVal = TRUE) const;
@@ -173,6 +178,8 @@ public:
 	Bool getPostProcessFXAA(Bool defaultVal = FALSE) const;
 	// GeneralsX @feature Mr. Meeseeks 16/10/2026 Option to toggle air unit ground indicator
 	Bool getAirUnitGroundIndicator(Bool defaultVal = TRUE) const;
+	// GeneralsX @feature Mr. Meeseeks 24/12/2026 Release FPS & performance overlay toggle
+	Bool getShowFPS(Bool defaultVal = FALSE) const;
 
 	void setAdvancedShadows(Bool val);
 	void setAdvancedLighting(Bool val);
@@ -190,8 +197,13 @@ public:
 	void setPostProcessHDR(Bool val);
 	void setPostProcessFXAA(Bool val);
 	void setAirUnitGroundIndicator(Bool val);
+	void setShowFPS(Bool val);
 
 	// GeneralsX @feature Mr. Meeseeks 12/06/2026 Audio driver selection preference
 	AsciiString getAudioDriver() const;
 	void setAudioDriver(const AsciiString &driver);
+
+	// GeneralsX @feature Mr. Meeseeks 08/12/2026 Graphics driver selection preference
+	AsciiString getGraphicsDriver() const;
+	void setGraphicsDriver(const AsciiString &driver);
 };

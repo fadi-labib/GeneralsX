@@ -612,6 +612,13 @@ void GameClient::update()
 				TheWritableGlobalData->m_breakTheMovie = FALSE;
 			}
 
+			// GeneralsX @bugfix fadi-labib 24/12/2026 Resume rendering when -file skips the shell.
+			// The Intro sets m_breakTheMovie and otherwise only the main menu or shell load screen clears it.
+			if (TheGlobalData->m_initialFile.isNotEmpty())
+			{
+				TheWritableGlobalData->m_breakTheMovie = FALSE;
+			}
+
 			if (TheGlobalData->m_loadSaveGame.isNotEmpty())
 			{
 				TheGameState->loadQueuedSaveGame();

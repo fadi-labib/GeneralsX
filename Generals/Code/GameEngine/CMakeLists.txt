@@ -696,7 +696,6 @@ set(GAMEENGINE_SRC
     Source/GameClient/GUI/GUICallbacks/Menus/DisconnectWindow.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/DownloadMenu.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/EstablishConnectionsWindow.cpp
-    Source/GameClient/GUI/GUICallbacks/Menus/GeneralsXMenu.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/GameInfoWindow.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/KeyboardOptionsMenu.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/LanGameOptionsMenu.cpp
@@ -782,7 +781,6 @@ set(GAMEENGINE_SRC
     Source/GameLogic/AI/AISkirmishPlayer.cpp
     Source/GameLogic/AI/AIStates.cpp
     Source/GameLogic/AI/AITNGuard.cpp
-    Source/GameLogic/AI/AIInfluenceMap.cpp
     Source/GameLogic/AI/Squad.cpp
     Source/GameLogic/AI/TurretAI.cpp
 #    Source/GameLogic/Map/PolygonTrigger.cpp
@@ -1061,15 +1059,7 @@ target_include_directories(g_gameengine PUBLIC
     Include
 )
 if(UNIX)
-    target_include_directories(g_gameengine PUBLIC ../CompatLib/Include)
-endif()
-
-# Ensure DXVK headers are available when building on Linux
-if(NOT SAGE_USE_DX8 AND dxvk_SOURCE_DIR)
-    target_include_directories(g_gameengine PUBLIC
-        ${dxvk_SOURCE_DIR}/usr/include
-        ${dxvk_SOURCE_DIR}/usr/include/dxvk
-    )
+    target_link_libraries(g_gameengine PUBLIC corei_gx_compatlib_headers)
 endif()
 
 target_include_directories(g_gameengine PRIVATE
@@ -1078,11 +1068,13 @@ target_include_directories(g_gameengine PRIVATE
 
 target_link_libraries(g_gameengine PRIVATE
     corei_gameengine_private
+    corei_generalsx_ai_private
     gi_always
 )
 
 target_link_libraries(g_gameengine PUBLIC
     corei_gameengine_public
+    corei_generalsx_ai_public
     g_wwvegas
     d3d8lib  # Ensure DirectX8 headers available (Windows SDK or DXVK)
 )

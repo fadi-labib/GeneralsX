@@ -184,7 +184,6 @@ if(WIN32)
     # Windows-specific files (use Windows API for filesystem)
     list(APPEND GAMEENGINEDEVICE_SRC
         Include/VideoDevice/Bink/BinkVideoPlayer.h
-        Include/Win32Device/Common/GXD3DWin32.h
         Include/Win32Device/Common/Win32LANInterface.h
         Include/Win32Device/Common/Win32LocalFile.h
         Include/Win32Device/Common/Win32LocalFileSystem.h
@@ -235,6 +234,8 @@ target_link_libraries(corei_gameenginedevice_private INTERFACE
     corei_always
     corei_main
     corei_audio_driver_private
+    corei_video_driver_private
+    corei_gx_platform_private
     stb
 )
 
@@ -242,6 +243,9 @@ target_link_libraries(corei_gameenginedevice_private INTERFACE
 target_link_libraries(corei_gameenginedevice_public INTERFACE
     corei_gameengine_public
     corei_audio_driver_public
+    corei_video_driver_public
+    corei_gx_platform_public
+    corei_graphics_driver_public
 )
 
 if(WIN32)
@@ -254,67 +258,7 @@ if(WIN32)
     endif()
 endif()
 
-# GeneralsX @refactor Mr. Meeseeks 12/06/2026 Audio drivers (OpenAL, MiniAudio, Null) moved to Core/Drivers/Audio/
+# GeneralsX @refactor Mr. Meeseeks 12/06/2026 Audio drivers (OpenAL, MiniAudio, Null) moved to Core/GeneralsX/Drivers/Audio/
+# GeneralsX @refactor Mr. Meeseeks 21/12/2026 Video drivers (FFmpeg, Null) moved to Core/GeneralsX/Drivers/Video/
 
-if(RTS_BUILD_OPTION_FFMPEG)
-    # GeneralsX @build dx8wasm - no pkg-config/vcpkg FFmpeg for wasm32; build a
-    # minimal FFmpeg from source and expose it as PkgConfig::FFMPEG (same target
-    # name), so the link + source wiring below is identical to the native path.
-    if(EMSCRIPTEN)
-        include(${CMAKE_SOURCE_DIR}/cmake/ffmpeg-emscripten.cmake)
-        set(FFMPEG_FOUND TRUE)
-        set(_FFMPEG_TARGET_OR_LIBS PkgConfig::FFMPEG)
-        # The imported target already carries its include path; keep the
-        # FFMPEG_INCLUDE_DIRS consumer below non-empty-safe.
-        get_target_property(FFMPEG_INCLUDE_DIRS PkgConfig::FFMPEG INTERFACE_INCLUDE_DIRECTORIES)
-    elseif(WIN32 AND MSVC)
-        # GeneralsX @build Copilot 25/11/2026 Resolve vcpkg FFmpeg on MSVC via cmake/FindFFmpeg.cmake (no pkg-config needed)
-        find_package(FFmpeg REQUIRED COMPONENTS AVCODEC AVFORMAT AVUTIL SWSCALE SWRESAMPLE)
-        set(_FFMPEG_TARGET_OR_LIBS ${FFMPEG_LIBRARIES})
-    else()
-        find_package(PkgConfig REQUIRED)
-        pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavformat libavutil libswscale)
-        set(_FFMPEG_TARGET_OR_LIBS PkgConfig::FFMPEG)
-    endif()
-
-    if(FFMPEG_FOUND)
-        target_sources(corei_gameenginedevice_private INTERFACE
-            Include/VideoDevice/FFmpeg/FFmpegFile.h
-            Include/VideoDevice/FFmpeg/FFmpegVideoPlayer.h
-            Source/VideoDevice/FFmpeg/FFmpegFile.cpp
-            Source/VideoDevice/FFmpeg/FFmpegVideoPlayer.cpp
-        )
-        target_include_directories(corei_gameenginedevice_private INTERFACE ${FFMPEG_INCLUDE_DIRS})
-        target_link_libraries(corei_gameenginedevice_private INTERFACE ${_FFMPEG_TARGET_OR_LIBS})
-        target_compile_definitions(corei_gameenginedevice_public INTERFACE RTS_HAS_FFMPEG)
-    endif()
-endif()
-
-# GeneralsX @feature Build reusable WebGPU context and its browser acceptance probe.
-if(SAGE_USE_WEBGPU)
-    add_library(webgpu_context STATIC
-        Include/WebGPUDevice/WebGPUD3D8.h
-        Include/WebGPUDevice/WebGPUContext.h
-        Source/WebGPUDevice/WebGPUD3D8.cpp
-        Source/WebGPUDevice/WebGPUContext.cpp
-        Source/WebGPUDevice/WebGPUBrowserBridge.cpp
-    )
-    target_include_directories(webgpu_context PUBLIC
-        Include
-        ${dxvk_SOURCE_DIR}/include/dxvk
-        ${CMAKE_SOURCE_DIR}/Core/Libraries/Source/WWVegas/WWLib
-        ${CMAKE_SOURCE_DIR}/Dependencies/Utility
-    )
-    target_compile_features(webgpu_context PRIVATE cxx_std_20)
-    target_link_libraries(webgpu_context PUBLIC webgpu_runtime)
-
-    add_executable(webgpu_context_probe
-        Source/WebGPUDevice/WebGPUContextProbe.cpp
-    )
-    target_compile_features(webgpu_context_probe PRIVATE cxx_std_20)
-    target_link_libraries(webgpu_context_probe PRIVATE webgpu_context)
-    set_target_properties(webgpu_context_probe PROPERTIES
-        OUTPUT_NAME WebGPUContextProbe
-        SUFFIX ".html"
-    )
-endif()
+# GeneralsX @refactor Mr. Meeseeks 08/12/2026 WebGPU driver migrated to Core/GeneralsX/Drivers/Graphics/WebGPU/

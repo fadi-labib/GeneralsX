@@ -43,17 +43,13 @@
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
+#include "GeneralsX/AI/AIStrategyRegistry.h"
 #include "Common/GameLOD.h"
 #include "Common/GameState.h"
 
-// GeneralsX @feature Meeseeks 28/08/2026 Deep CRC platform headers for system telemetry
+// GeneralsX @refactor Mr. Meeseeks 21/12/2026 Delegate DeepCRC dump to Core/GeneralsX/Diagnostics
 #if DEEP_CRC_TO_MEMORY
-#if defined(_WIN32)
-#include <windows.h>
-#else
-#include <sys/utsname.h>
-#include <SDL3/SDL.h>
-#endif
+#include "GeneralsX/Diagnostics/DeepCRC.h"
 #endif
 #include "Common/GameUtility.h"
 #include "Common/INI.h"
@@ -119,12 +115,15 @@
 
 #include "Common/DataChunk.h"
 #include "GameLogic/Scripts.h"
+// GeneralsX @bugfix Mr. Meeseeks 25/12/2026 Include PerfStats.h before GameSpy headers so gsplatformutil.h min/max macros do not break <chrono> on GCC 15
+#include "GeneralsX/Diagnostics/PerfStats.h"
 
 #include "GameNetwork/GameSpy/BuddyThread.h"
 #include "GameNetwork/GameSpy/PeerDefs.h"
 #include "GameNetwork/GameSpy/ThreadUtils.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/NetworkInterface.h"
+#include "Lib/Profile.h"
 
 struct QuitGameException {};
 
@@ -225,6 +224,36 @@ void setFPMode()
 
 	_controlfp(newVal, _MCW_PC | _MCW_RC);
 	#else
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Skip redundant fesetenv/feclearexcept when thread FPU state already matches canonical baseline.
+	static thread_local bool s_fpCanonicalInitialized = false;
+	#if defined(__aarch64__)
+	static thread_local uint64_t s_canonicalFpcr = 0;
+	if (s_fpCanonicalInitialized)
+	{
+		uint64_t curFpcr = 0;
+		uint64_t curFpsr = 0;
+		__asm__ __volatile__("mrs %0, fpcr" : "=r"(curFpcr));
+		__asm__ __volatile__("mrs %0, fpsr" : "=r"(curFpsr));
+		if (curFpcr == s_canonicalFpcr && (curFpsr & 0x9fu) == 0u)
+		{
+			return;
+		}
+	}
+	#elif defined(__i386__) || defined(__x86_64__)
+	static thread_local unsigned short s_canonicalFcw = 0;
+	static thread_local UnsignedInt s_canonicalMxcsr = 0;
+	if (s_fpCanonicalInitialized)
+	{
+		unsigned short curFcw = 0;
+		__asm__ __volatile__("fnstcw %0" : "=m"(curFcw));
+		const UnsignedInt curMxcsr = static_cast<UnsignedInt>(_mm_getcsr());
+		if (curFcw == s_canonicalFcw && curMxcsr == s_canonicalMxcsr)
+		{
+			return;
+		}
+	}
+	#endif
+
 	fesetenv(FE_DFL_ENV);
 	feclearexcept(FE_ALL_EXCEPT);
 	fesetround(FE_TONEAREST);
@@ -234,13 +263,22 @@ void setFPMode()
 	__asm__ __volatile__("fnstcw %0" : "=m" (controlWord));
 	controlWord = static_cast<unsigned short>(controlWord & ~0x0F00u);
 	__asm__ __volatile__("fldcw %0" : : "m" (controlWord));
+	s_canonicalFcw = controlWord;
 	#endif
 
 	#if defined(__SSE__) || defined(__x86_64__)
 	UnsignedInt mxcsr = static_cast<UnsignedInt>(_mm_getcsr());
 	mxcsr = (mxcsr & ~static_cast<UnsignedInt>(_MM_ROUND_MASK)) | static_cast<UnsignedInt>(_MM_ROUND_NEAREST);
 	_mm_setcsr(mxcsr);
+	#if defined(__i386__) || defined(__x86_64__)
+	s_canonicalMxcsr = mxcsr;
 	#endif
+	#endif
+
+	#if defined(__aarch64__)
+	__asm__ __volatile__("mrs %0, fpcr" : "=r"(s_canonicalFpcr));
+	#endif
+	s_fpCanonicalInitialized = true;
 	#endif
 }
 
@@ -270,14 +308,8 @@ GameLogic::GameLogic()
 	m_shouldValidateCRCs = 0;
 
 #if DEEP_CRC_TO_MEMORY
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Allocate DeepCRC buffers lazily only when active
 	m_crcBufferIndex = 0;
-
-	m_crcWriteBuffer.resize(1024 * 1024 * 8);
-
-	for (size_t i = 0; i < ARRAY_SIZE(m_crcBuffers); ++i)
-	{
-		m_crcBuffers[i].resize(1024 * 1024);
-	}
 #endif
 
 	m_startNewGame = FALSE;
@@ -452,6 +484,14 @@ void GameLogic::reset()
 {
 	m_thingTemplateBuildableOverrides.clear();
 	m_controlBarOverrides.clear();
+
+#if DEEP_CRC_TO_MEMORY
+	m_crcBufferIndex = 0;
+	for (size_t i = 0; i < ARRAY_SIZE(m_crcBuffers); ++i)
+	{
+		m_crcBuffers[i].clear();
+	}
+#endif
 
 	m_pauseFrame = 0;
 	m_pauseSound = FALSE;
@@ -1166,22 +1206,11 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 		for (Int i=0; i<MAX_SLOTS; ++i)
 		{
 			GameSlot *slot = TheGameInfo->getSlot(i);
-			if (!loadingSaveGame) {
-				if (slot->hasSavedOriginalSetup())
-				{
-					DEBUG_ASSERTCRASH(m_gameMode == GAME_SKIRMISH, ("Expected GAME_SKIRMISH but got %s", toString(m_gameMode)));
-
-					// TheSuperHackers @fix Caball009 19/03/2026 Random color, position and faction are based on the logical seed. For improved determinism,
-					// restarted games now set the original values so that the games start with the exact same logical seed values as the first time.
-					slot->setColor(slot->getOriginalColor());
-					slot->setStartPos(slot->getOriginalStartPos());
-					slot->setPlayerTemplate(slot->getOriginalPlayerTemplate());
-				}
-				else
-				{
-					slot->saveOriginalSetup();
-				}
+			if (!loadingSaveGame && !slot->hasSavedOriginalSetup())
+			{
+				slot->saveOriginalSetup();
 			}
+
 			if (slot->isAI())
 			{
 				isSkirmishOrSkirmishReplay = TRUE;
@@ -1289,11 +1318,6 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 				d.setAsciiString(TheKey_playerFaction, KEYNAME(pt->getNameKey()));
 			}
 
-			if (TheGameInfo->isPlayerPreorder(i))
-			{
-				d.setBool(TheKey_playerIsPreorder, TRUE);
-			}
-
 			AsciiString enemiesString, alliesString;
 			Int team = slot->getTeamNumber();
 			DEBUG_LOG(("Looking for allies of player %d, team %d", i, team));
@@ -1371,11 +1395,13 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 					case SLOT_EASY_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_EASY); break;
 					case SLOT_MED_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_NORMAL); break;
 					case SLOT_BRUTAL_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD); break;
-					case SLOT_MAVERICK_AI :
-						d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD);
-						d.setBool(TheKey_skirmishMaverickAI, true);
+					default:
+						if (const GeneralsX::AI::AIStrategyDescriptor *desc = GeneralsX::AI::findAIStrategyBySlotState(slot->getState()))
+						{
+							d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD);
+							d.setInt(TheKey_skirmishAIStrategy, (Int)desc->type);
+						}
 						break;
-					default: break;	 // no setting.
 				}
 			}
 
@@ -3372,6 +3398,33 @@ void GameLogic::update()
 
 	PROFILER_PLOT("LogicFrame", static_cast<int64_t>(now));
 
+#if defined(RTS_DEBUG)
+	// Save before scripts and object updates so loading does not repeat part of a frame.
+	if (TheGlobalData->m_saveAtFrame > 0 && m_frame >= static_cast<UnsignedInt>(TheGlobalData->m_saveAtFrame)
+		&& isInInteractiveGame())
+	{
+		if (isInMultiplayerGame() || isInReplayGame())
+		{
+			DEBUG_LOG(("Command line save is not supported in multiplayer or replay games"));
+			TheWritableGlobalData->m_saveAtFrame = 0;
+			TheGameEngine->setExitCode(1);
+			TheGameEngine->setQuitting(TRUE);
+			return;
+		}
+
+		if (TheInGameUI->getInputEnabled())
+		{
+			const AsciiString &saveName = TheGlobalData->m_saveToFile;
+			const SaveResult saveResult = TheGameState->saveGame(saveName, UnicodeString(L"Command line save"), SAVE_FILE_TYPE_NORMAL);
+			DEBUG_LOG(("Command line save to '%s' at frame %d returned %d", saveName.str(), m_frame, (Int)saveResult.saveCode));
+			TheWritableGlobalData->m_saveAtFrame = 0;
+			TheGameEngine->setExitCode(saveResult.saveCode == SC_OK ? 0 : 1);
+			TheGameEngine->setQuitting(TRUE);
+			return;
+		}
+	}
+#endif
+
 	// update (execute) scripts
 	{
 		TheScriptEngine->UPDATE();
@@ -3402,9 +3455,11 @@ void GameLogic::update()
 #endif
 	// GeneralsX @bugfix Captain97r 26/11/2026 Use the file's interval only during playback, so the next game retains its configured cadence.
 	const bool isPlayback = TheRecorder && TheRecorder->isPlaybackMode();
-	const Int soloCRCInterval = isPlayback ? TheRecorder->getGameInfo()->getCRCInterval() : GameInfo::clampCRCInterval(REPLAY_CRC_INTERVAL);
+	// GeneralsX @feature Captain97r 12/12/2026 Use the same time between checksums in both offline modes.
+	const Int normalInterval = GameInfo::crcIntervalForRate(getSimulationRate());
+	const Int soloCRCInterval = isPlayback ? TheRecorder->getGameInfo()->getCRCInterval() : GameInfo::clampCRCInterval(REPLAY_CRC_INTERVAL, normalInterval);
 #ifdef DEBUG_CRC
-	Bool generateForSolo = isSoloGameOrReplay && ((m_frame && (m_frame % GameInfo::defaultCRCInterval == 0)) ||
+	Bool generateForSolo = isSoloGameOrReplay && ((m_frame && (m_frame % normalInterval == 0)) ||
 		(getFrame() >= TheCRCFirstFrameToLog && getFrame() < TheCRCLastFrameToLog && ((m_frame % soloCRCInterval) == 0)));
 #else
 	Bool generateForSolo = isSoloGameOrReplay && ((m_frame % soloCRCInterval) == 0);
@@ -3482,6 +3537,8 @@ void GameLogic::update()
 #endif
 
 	{
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7 sleepy updates timer
+		GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addSleepyUpdatesNs);
 		while (!m_sleepyUpdates.empty())
 		{
 			UpdateModulePtr u = peekSleepyUpdate();
@@ -3536,6 +3593,9 @@ void GameLogic::update()
 
 	// update the Artificial Intelligence system
 	{
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7 AI update timer
+		PROFILER_SECTION_NAME("TheAI::UPDATE");
+		GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addAiUpdateNs);
 		TheAI->UPDATE();
 	}
 
@@ -3546,6 +3606,9 @@ void GameLogic::update()
 
 	// update partition info
 	{
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7 PartitionManager update timer
+		PROFILER_SECTION_NAME("ThePartitionManager::UPDATE");
+		GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addPartitionUpdateNs);
 		ThePartitionManager->UPDATE();
 	}
 
@@ -3770,6 +3833,10 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 	if (mode != CRC_RECALC)
 		return m_CRC;
 
+	PROFILER_SECTION_NAME("GameLogic::getCRC");
+	GeneralsX::Diagnostics::PerfStats::ScopedTimer perfCrcTimer(GeneralsX::Diagnostics::PerfStats::addDeepCrcUs);
+	GeneralsX::Diagnostics::PerfStats::incDeepCrcCall();
+
 	setFPMode();
 
 	LatchRestore<Bool> latch(inCRCGen, !isInGameLogicUpdate());
@@ -3777,12 +3844,16 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 	XferCRC *xferCRC;
 	AsciiString marker;
 #if DEEP_CRC_TO_MEMORY
-	const Bool forceDeepCRC = TRUE;
+	static const Bool s_envForceDeepCRC = []() -> Bool {
+		const char *val = getenv("GENERALSX_DEEP_CRC");
+		return (val && (strcmp(val, "1") == 0 || stricmp(val, "true") == 0)) ? TRUE : FALSE;
+	}();
+	// GeneralsX @bugfix Mr. Meeseeks 24/12/2026 Always hash via XferDeepCRC for length-prefixed CRC parity; only record memory buffers in MP or when forced
+	const Bool recordDeepCRC = (TheNetwork != nullptr || isInLanGame() || isInInternetGame() || s_envForceDeepCRC || deepCRCFileName.isNotEmpty()) ? TRUE : FALSE;
+	xferCRC = NEW XferDeepCRC(recordDeepCRC);
+	xferCRC->open(deepCRCFileName.str());
 #else
-	const Bool forceDeepCRC = FALSE;
-#endif
-
-	if (forceDeepCRC || deepCRCFileName.isNotEmpty())
+	if (deepCRCFileName.isNotEmpty())
 	{
 		xferCRC = NEW XferDeepCRC;
 		xferCRC->open(deepCRCFileName.str());
@@ -3810,6 +3881,7 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 		}
 		xferCRC->open(crcName);
 	}
+#endif
 
 	// calculate CRCs
 	Object *obj;
@@ -3887,36 +3959,39 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 	const UnsignedInt theCRC = xferCRC->getCRC();
 
 #if DEEP_CRC_TO_MEMORY
-	AsciiString tmp;
-	tmp.format("[ frame %d: %8.8X, logical seeds: %8.8X ]", m_frame, theCRC, GetGameLogicRandomSeed());
-
-	xferCRC->xferLogString(tmp);
-
-	for (Int j = 0; j < ThePlayerList->getPlayerCount(); ++j)
+	if (recordDeepCRC)
 	{
-		if (Player* player = ThePlayerList->getNthPlayer(j))
+		AsciiString tmp;
+		tmp.format("[ frame %d: %8.8X, logical seeds: %8.8X ]", m_frame, theCRC, GetGameLogicRandomSeed());
+
+		xferCRC->xferLogString(tmp);
+
+		for (Int j = 0; j < ThePlayerList->getPlayerCount(); ++j)
 		{
-			tmp.format("[ Player (%d) money: %d, energy: %d | %d ]",
-				j, player->getMoney()->countMoney(), player->getEnergy()->getProduction(), player->getEnergy()->getConsumption());
+			if (Player* player = ThePlayerList->getNthPlayer(j))
+			{
+				tmp.format("[ Player (%d) money: %d, energy: %d | %d ]",
+					j, player->getMoney()->countMoney(), player->getEnergy()->getProduction(), player->getEnergy()->getConsumption());
+
+				xferCRC->xferLogString(tmp);
+			}
+		}
+
+		for (obj = m_objList; obj; obj=obj->getNextObject())
+		{
+			XferCRC tmpXfer;
+			tmpXfer.open("");
+			tmpXfer.xferUser(const_cast<Matrix3D*>(obj->getTransformMatrix()), sizeof(Matrix3D));
+			tmpXfer.close();
+
+			const UnsignedInt mtxCRC = tmpXfer.getCRC();
+
+			tmp.format("[ CRC of object: %d (%s), player: %d, team: %d, health: %f, pos: %f %f %f, mtx: %8.8X ]",
+				obj->getID(), obj->getTemplate()->getName().str(), obj->getControllingPlayer()->getPlayerIndex(), (obj->getTeam() ? obj->getTeam()->getID() : TEAM_ID_INVALID),
+				obj->getBodyModule()->getHealth(), obj->getPosition()->x, obj->getPosition()->y, obj->getPosition()->z, mtxCRC);
 
 			xferCRC->xferLogString(tmp);
 		}
-	}
-
-	for (obj = m_objList; obj; obj=obj->getNextObject())
-	{
-		XferCRC tmpXfer;
-		tmpXfer.open("");
-		tmpXfer.xferUser(const_cast<Matrix3D*>(obj->getTransformMatrix()), sizeof(Matrix3D));
-		tmpXfer.close();
-
-		const UnsignedInt mtxCRC = tmpXfer.getCRC();
-
-		tmp.format("[ CRC of object: %d (%s), player: %d, team: %d, health: %f, pos: %f %f %f, mtx: %8.8X ]",
-			obj->getID(), obj->getTemplate()->getName().str(), obj->getControllingPlayer()->getPlayerIndex(), (obj->getTeam() ? obj->getTeam()->getID() : TEAM_ID_INVALID),
-			obj->getBodyModule()->getHealth(), obj->getPosition()->x, obj->getPosition()->y, obj->getPosition()->z, mtxCRC);
-
-		xferCRC->xferLogString(tmp);
 	}
 #endif
 
@@ -5089,124 +5164,23 @@ void GameLogic::loadPostProcess()
 #if DEEP_CRC_TO_MEMORY
 std::vector<UnsignedByte>& GameLogic::getCRCBuffer()
 {
+	if (m_crcWriteBuffer.size() < 1024u * 1024u)
+	{
+		m_crcWriteBuffer.resize((std::max)(size_t(1024u * 1024u), m_crcWriteBuffer.capacity()));
+	}
 	return m_crcWriteBuffer;
 }
 
 void GameLogic::storeCRCBuffer(size_t size)
 {
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 O(1) swap instead of copying megabytes per CRC tick
 	std::vector<UnsignedByte>& vec = m_crcBuffers[m_crcBufferIndex++ % ARRAY_SIZE(m_crcBuffers)];
-
-	vec.clear();
-	vec.insert(vec.begin(), m_crcWriteBuffer.begin(), m_crcWriteBuffer.begin() + size);
+	m_crcWriteBuffer.resize(size);
+	vec.swap(m_crcWriteBuffer);
 }
 
 void GameLogic::writeCRCBuffersToDisk(UnsignedInt frame) const
 {
-	AsciiString str;
-	// GeneralsX @feature Meeseeks 28/08/2026 Generate OS/Arch header with Windows support
-	AsciiString headerStr;
-#ifdef _WIN32
-	SYSTEM_INFO sysInfo;
-	typedef VOID (WINAPI *PFN_GetNativeSystemInfo)(LPSYSTEM_INFO);
-	HMODULE kernel32 = GetModuleHandleA("kernel32.dll");
-	PFN_GetNativeSystemInfo pGetNativeSystemInfo = kernel32 ? (PFN_GetNativeSystemInfo)GetProcAddress(kernel32, "GetNativeSystemInfo") : nullptr;
-	if (pGetNativeSystemInfo)
-	{
-		pGetNativeSystemInfo(&sysInfo);
-	}
-	else
-	{
-		GetSystemInfo(&sysInfo);
-	}
-
-	MEMORYSTATUSEX memStatus;
-	memStatus.dwLength = sizeof(memStatus);
-	BOOL memOk = GlobalMemoryStatusEx(&memStatus);
-	int totalRamMB = memOk ? (int)(memStatus.ullTotalPhys / (1024 * 1024)) : 0;
-	const char* archName = (sysInfo.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) ? "x86_64" :
-	                       (sysInfo.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64) ? "arm64" : "x86";
-	headerStr.format("GeneralsX: Windows\nArch: %s\nCPU Cores: %u\nRAM: %d MB\n\n",
-	                 archName, (unsigned int)sysInfo.dwNumberOfProcessors, totalRamMB);
-#else
-	struct utsname sysInfo;
-	if (uname(&sysInfo) == 0) {
-		headerStr.format("GeneralsX: %s %s (%s)\nArch: %s\nCPU Cores: %d\nRAM: %d MB\n\n",
-						 sysInfo.sysname, sysInfo.release, sysInfo.version, sysInfo.machine,
-						 SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM());
-	} else {
-		headerStr = "GeneralsX: Unknown OS/Arch\n\n";
-	}
-#endif
-
-	// Format filename as deep_crc_YYYY-MM-DD-HH-MM-SS_f<frame>.bin inside user data Debug dir
-	time_t t = time(nullptr);
-	struct tm *tm_info = localtime(&t);
-	char timebuf[32];
-	strftime(timebuf, 32, "%Y-%m-%d-%H-%M-%S", tm_info);
-
-	// TheGlobalData->getPath_UserData() gives standard document path
-	// Let's create Debug dir if not exists (in cross-platform way, handled by file system)
-	AsciiString logDir;
-	logDir.format("%sDebug", TheGlobalData->getPath_UserData().str());
-	TheFileSystem->createDirectory(logDir);
-
-#ifdef _WIN32
-	str.format("%s\\deep_crc_%s_f%u.bin", logDir.str(), timebuf, frame);
-#else
-	str.format("%s/deep_crc_%s_f%u.bin", logDir.str(), timebuf, frame);
-#endif
-
-	FILE* fp = fopen(str.str(), "wb");
-	if (fp)
-	{
-		constexpr const char version[] = "[ DEEP CRC DATA (VERSION 1.0.0) ]\n";
-
-		if (fwrite(&version[0], ARRAY_SIZE(version) - 1, 1, fp) != 1)
-		{
-			fclose(fp);
-			return;
-		}
-
-		if (fwrite(headerStr.str(), headerStr.getLength(), 1, fp) != 1)
-		{
-			fclose(fp);
-			return;
-		}
-
-		// GeneralsX @tweak Meeseeks 28/08/2026 Count and report actual serialized non-empty frames written
-		size_t framesWritten = 0;
-		size_t oldest = (m_crcBufferIndex >= ARRAY_SIZE(m_crcBuffers)) ? m_crcBufferIndex % ARRAY_SIZE(m_crcBuffers) : 0;
-		for (size_t i = 0; i < ARRAY_SIZE(m_crcBuffers); ++i)
-		{
-			size_t readIndex = (oldest + i) % ARRAY_SIZE(m_crcBuffers);
-			const std::vector<UnsignedByte>& vec = m_crcBuffers[readIndex];
-
-			if (vec.size() > 0)
-			{
-				if (fwrite(vec.data(), vec.size(), 1, fp) != 1)
-				{
-					fclose(fp);
-					return;
-				}
-				++framesWritten;
-			}
-		}
-
-		if (fclose(fp) == 0)
-		{
-			fprintf(stderr, "[DeepCRC] Desync detected! Wrote %zu frames of state telemetry to %s\n", framesWritten, str.str());
-			fflush(stderr);
-		}
-		else
-		{
-			fprintf(stderr, "[DeepCRC] Failed to flush and close %s\n", str.str());
-			fflush(stderr);
-		}
-	}
-	else
-	{
-		fprintf(stderr, "[DeepCRC] Failed to open %s for writing desync memory dump\n", str.str());
-		fflush(stderr);
-	}
+	GeneralsX::Diagnostics::writeCRCBuffersToDisk(frame, m_crcBuffers, ARRAY_SIZE(m_crcBuffers), m_crcBufferIndex);
 }
 #endif

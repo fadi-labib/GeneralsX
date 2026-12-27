@@ -68,6 +68,8 @@ static std::set<std::string> s_failedMapLookups;
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/NetworkDefs.h"
 
+#include <Utility/algorithm_adapter.h>
+
 
 //-------------------------------------------------------------------------------
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
@@ -113,8 +115,30 @@ static UnsignedInt calcCRC( AsciiString fname )
 	return theCRC.get();
 }
 
+// GeneralsX @bugfix khiziresmars 21/12/2026 Passed to map parsers so each chunk can be bounded by the bytes
+// actually left in the file: a chunk's declared size is not checked against the stream before its parser runs.
+struct MapLoadStreamInfo
+{
+	ChunkInputStream *stream;
+	UnsignedInt size;
+	Bool hasHeightMapData;
+};
+
+static void requireChunkFitsInStream(const DataChunkInfo *info, const void *userData)
+{
+	const MapLoadStreamInfo *streamInfo = static_cast<const MapLoadStreamInfo *>(userData);
+	if (streamInfo != nullptr && streamInfo->stream != nullptr) {
+		const UnsignedInt pos = streamInfo->stream->tell();
+		const UnsignedInt bytesLeft = pos < streamInfo->size ? streamInfo->size - pos : 0;
+		if (info->dataSize < 0 || (UnsignedInt)info->dataSize > bytesLeft) {
+			throw ERROR_CORRUPT_FILE_FORMAT;
+		}
+	}
+}
+
 static Bool ParseObjectDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
+	requireChunkFitsInStream(info, userData);
 	Bool readDict = info->version >= K_OBJECTS_VERSION_2;
 
 	Coord3D loc;
@@ -164,6 +188,7 @@ static Bool ParseObjectDataChunk(DataChunkInput &file, DataChunkInfo *info, void
 
 static Bool ParseObjectsDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
+	requireChunkFitsInStream(info, userData);
 	file.m_currentObject = nullptr;
 	file.registerParser( "Object", info->label, ParseObjectDataChunk );
 	return (file.parse(userData));
@@ -171,12 +196,26 @@ static Bool ParseObjectsDataChunk(DataChunkInput &file, DataChunkInfo *info, voi
 
 static Bool ParseWorldDictDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
+	requireChunkFitsInStream(info, userData);
 	worldDict = file.readDict();
 	return true;
 }
 
 static Bool ParseSizeOnly(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
+	// GeneralsX @bugfix khiziresmars 21/12/2026 Reject a truncated chunk whose declared size runs past the end of
+	// the file: reads past the end return short counts that readInt() ignores, leaving indeterminate values.
+	requireChunkFitsInStream(info, userData);
+	MapLoadStreamInfo *streamInfo = static_cast<MapLoadStreamInfo *>(userData);
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Reject a chunk too short for its fixed header before reading it:
+	// release builds do not bound readInt() by the chunk, so a short chunk read past it and left a bogus
+	// (unsigned-wrapped) remaining size for the border-count check below.
+	Int headerInts = 2;
+	if (info->version >= K_HEIGHT_MAP_VERSION_3) ++headerInts;
+	if (info->version >= K_HEIGHT_MAP_VERSION_4) ++headerInts;
+	if (info->dataSize < 0 || info->dataSize < headerInts * (Int)sizeof(Int)) {
+		throw ERROR_CORRUPT_FILE_FORMAT;
+	}
 	m_width = file.readInt();
 	m_height = file.readInt();
 	if (info->version >= K_HEIGHT_MAP_VERSION_3) {
@@ -187,11 +226,20 @@ static Bool ParseSizeOnly(DataChunkInput &file, DataChunkInfo *info, void *userD
 
 	if (info->version >= K_HEIGHT_MAP_VERSION_4) {
 		Int numBorders = file.readInt();
+		// GeneralsX @bugfix khiziresmars 20/12/2026 Reject a corrupt border count before resizing: a negative
+		// value threw std::length_error (not an ErrorCode) and a huge one could exhaust memory, so the map
+		// cache scan still aborted instead of skipping the bad map. Each border is two Ints in this chunk.
+		if (numBorders < 0 || (unsigned int)numBorders > file.getChunkDataSizeLeft() / (2 * sizeof(Int))) {
+			throw ERROR_CORRUPT_FILE_FORMAT;
+		}
 		m_boundaries.resize(numBorders);
 		for (int i = 0; i < numBorders; ++i) {
 			m_boundaries[i].x = file.readInt();
 			m_boundaries[i].y = file.readInt();
 		}
+	}
+	if (streamInfo != nullptr) {
+		streamInfo->hasHeightMapData = true;
 	}
 	return true;
 
@@ -240,7 +288,16 @@ static Bool loadMap( AsciiString filename )
 	file.registerParser( "HeightMapData", AsciiString::TheEmptyString, ParseSizeOnlyInChunk );
 	file.registerParser( "WorldInfo", AsciiString::TheEmptyString, ParseWorldDictDataChunk );
 	file.registerParser( "ObjectsList", AsciiString::TheEmptyString, ParseObjectsDataChunk );
-	if (!file.parse(nullptr)) {
+	// GeneralsX @bugfix khiziresmars 21/12/2026 Measure the stream (absoluteSeek clamps to its end) so the
+	// height-map parser can reject chunks that claim more bytes than the file holds.
+	MapLoadStreamInfo streamInfo;
+	streamInfo.stream = pStrm;
+	streamInfo.hasHeightMapData = false;
+	const UnsignedInt startPos = pStrm->tell();
+	pStrm->absoluteSeek(0xFFFFFFFFu);
+	streamInfo.size = pStrm->tell();
+	pStrm->absoluteSeek(startPos);
+	if (!file.parse(&streamInfo) || !streamInfo.hasHeightMapData) {
 		throw(ERROR_CORRUPT_FILE_FORMAT);
 	}
 
@@ -260,6 +317,13 @@ static void resetMap()
 
 	m_techPositions.clear();
 	m_supplyPositions.clear();
+	// GeneralsX @bugfix fbraz3 22/12/2026 Clear dimensions and boundaries so failed/partial loads never leak stale state
+	m_width = 0;
+	m_height = 0;
+	m_borderSize = 0;
+	m_mapDX = 0;
+	m_mapDY = 0;
+	m_boundaries.clear();
 }
 
 static void getExtent( Region3D *extent )
@@ -314,7 +378,7 @@ void WaypointMap::update()
 		}
 	}
 
-	m_numStartSpots = max(1, m_numStartSpots);
+	m_numStartSpots = std::max(m_numStartSpots, 1);
 }
 
 const char *const MapCache::m_mapCacheName = "MapCache.ini";
@@ -663,7 +727,32 @@ Bool MapCache::addMap(
 
 	DEBUG_LOG(("MapCache::addMap(): caching '%s' because '%s' was not found", fname.str(), lowerFname.str()));
 
-	loadMap(fname); // Just load for querying the data, since we aren't playing this map.
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Skip a map file that cannot be parsed instead of letting the
+	// exception escape: one corrupt download in the user Maps folder aborted the cache scan (and its
+	// MapCache.ini write) at startup and crashed the game from GameEngine::update on the main menu.
+	Bool mapLoaded = FALSE;
+	try
+	{
+		mapLoaded = loadMap(fname); // Just load for querying the data, since we aren't playing this map.
+	}
+	catch (ErrorCode errorCode)
+	{
+		// Only a corrupt file is skipped; other engine errors (e.g. ERROR_OUT_OF_MEMORY) keep propagating.
+		if (errorCode != ERROR_CORRUPT_FILE_FORMAT)
+		{
+			resetMap();
+			throw;
+		}
+		mapLoaded = FALSE;
+	}
+	if (!mapLoaded)
+	{
+		DEBUG_LOG(("MapCache::addMap(): skipping unreadable map '%s'", fname.str()));
+		fprintf(stderr, "[MapCache] Skipping unreadable map '%s'\n", fname.str());
+		fflush(stderr);
+		resetMap();
+		return FALSE;
+	}
 
 	// The map is now loaded.  Pick out what we need.
 	MapMetaData md;
@@ -984,7 +1073,7 @@ Int populateMapListboxNoReset( GameWindow *listbox, Bool useSystemMaps, Bool isM
 		lbData.battleHonors = new SkirmishBattleHonors;
 
 		lbData.w = lbData.brutalImage ? lbData.brutalImage->getImageWidth() : 10;
-		lbData.w = min(GadgetListBoxGetColumnWidth(listbox, 0), lbData.w);
+		lbData.w = std::min(lbData.w, GadgetListBoxGetColumnWidth(listbox, 0));
 		lbData.h = lbData.w;
 	}
 
@@ -1037,7 +1126,7 @@ Int populateMapListboxNoReset( GameWindow *listbox, Bool useSystemMaps, Bool isM
 
 		if (lbData.selectionIndex >= bottomIndex)
 		{
-			Int newTop = max( 0, lbData.selectionIndex - max( 1, rowsOnScreen / 2 ) );
+			Int newTop = std::max( lbData.selectionIndex - std::max( rowsOnScreen / 2, 1 ), 0 );
 			//The trouble is that rowsOnScreen/2 can be zero if bottom is 1 and top is zero
 			GadgetListBoxSetTopVisibleEntry( listbox, newTop );
 		}

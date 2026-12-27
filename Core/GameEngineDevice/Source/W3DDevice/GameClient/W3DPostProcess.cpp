@@ -21,6 +21,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "W3DDevice/GameClient/W3DPostProcess.h"
+#include "Lib/Profile.h"
 #include "W3DDevice/GameClient/W3DPostProcessShaders.h"
 #include "Common/GlobalData.h"
 #include "GameClient/Display.h"
@@ -29,6 +30,8 @@
 #include "WW3D2/ww3d.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <stdio.h>
 
 W3DPostProcess *TheW3DPostProcess = nullptr;
@@ -73,6 +76,9 @@ W3DPostProcess::W3DPostProcess()
 	, m_psBloomCompositeHDR(0)
 	, m_psToneMapOnly(0)
 	, m_psFXAA(0)
+	, m_quadVB1(nullptr)
+	, m_quadVB2(nullptr)
+	, m_quadVB4(nullptr)
 {
 	m_bloomTexture[0] = nullptr;
 	m_bloomTexture[1] = nullptr;
@@ -84,7 +90,11 @@ W3DPostProcess::~W3DPostProcess()
 {
 	DX8Wrapper::RemoveCleanupHook(this);
 	releaseResources();
+	releaseShaders();
+}
 
+void W3DPostProcess::releaseShaders()
+{
 	LPDIRECT3DDEVICE8 pDev = DX8Wrapper::_Get_D3D_Device8();
 	if (pDev)
 	{
@@ -179,6 +189,10 @@ void W3DPostProcess::releaseResources()
 	if (m_savedRenderTarget) { m_savedRenderTarget->Release(); m_savedRenderTarget = nullptr; }
 	if (m_savedDepthBuffer) { m_savedDepthBuffer->Release(); m_savedDepthBuffer = nullptr; }
 
+	if (m_quadVB1) { m_quadVB1->Release(); m_quadVB1 = nullptr; }
+	if (m_quadVB2) { m_quadVB2->Release(); m_quadVB2 = nullptr; }
+	if (m_quadVB4) { m_quadVB4->Release(); m_quadVB4 = nullptr; }
+
 	m_isSceneActive = false;
 }
 
@@ -272,25 +286,98 @@ bool W3DPostProcess::reacquireResources()
 	}
 	m_compositeTexture->GetSurfaceLevel(0, &m_compositeSurface);
 
+	// 5. Static fullscreen quad vertex buffers (GeneralsX @performance Mr. Meeseeks 24/12/2026)
+	auto fillQuad1 = [](PostQuadVertex1 *dst, int w, int h) {
+		const float x0 = -0.5f;
+		const float y0 = -0.5f;
+		const float x1 = static_cast<float>(w) - 0.5f;
+		const float y1 = static_cast<float>(h) - 0.5f;
+		dst[0] = { x0, y0, 0.0f, 1.0f, 0.0f, 0.0f };
+		dst[1] = { x1, y0, 0.0f, 1.0f, 1.0f, 0.0f };
+		dst[2] = { x0, y1, 0.0f, 1.0f, 0.0f, 1.0f };
+		dst[3] = { x1, y1, 0.0f, 1.0f, 1.0f, 1.0f };
+	};
+	auto fillQuad4 = [](PostQuadVertex4 *dst, int w, int h, float offU, float offV) {
+		const float x0 = -0.5f;
+		const float y0 = -0.5f;
+		const float x1 = static_cast<float>(w) - 0.5f;
+		const float y1 = static_cast<float>(h) - 0.5f;
+		dst[0] = { x0, y0, 0.0f, 1.0f, 0.0f - 1.5f * offU, 0.0f - 1.5f * offV, 0.0f - 0.5f * offU, 0.0f - 0.5f * offV, 0.0f + 0.5f * offU, 0.0f + 0.5f * offV, 0.0f + 1.5f * offU, 0.0f + 1.5f * offV };
+		dst[1] = { x1, y0, 0.0f, 1.0f, 1.0f - 1.5f * offU, 0.0f - 1.5f * offV, 1.0f - 0.5f * offU, 0.0f - 0.5f * offV, 1.0f + 0.5f * offU, 0.0f + 0.5f * offV, 1.0f + 1.5f * offU, 0.0f + 1.5f * offV };
+		dst[2] = { x0, y1, 0.0f, 1.0f, 0.0f - 1.5f * offU, 1.0f - 1.5f * offV, 0.0f - 0.5f * offU, 1.0f - 0.5f * offV, 0.0f + 0.5f * offU, 1.0f + 0.5f * offV, 0.0f + 1.5f * offU, 1.0f + 1.5f * offV };
+		dst[3] = { x1, y1, 0.0f, 1.0f, 1.0f - 1.5f * offU, 1.0f - 1.5f * offV, 1.0f - 0.5f * offU, 1.0f - 0.5f * offV, 1.0f + 0.5f * offU, 1.0f + 0.5f * offV, 1.0f + 1.5f * offU, 1.0f + 1.5f * offV };
+	};
+
+	if (SUCCEEDED(pDev->CreateVertexBuffer(sizeof(PostQuadVertex1) * 8, D3DUSAGE_WRITEONLY, D3DFVF_XYZRHW | D3DFVF_TEX1, D3DPOOL_MANAGED, &m_quadVB1)) && m_quadVB1)
+	{
+		BYTE *ptr = nullptr;
+		if (SUCCEEDED(m_quadVB1->Lock(0, sizeof(PostQuadVertex1) * 8, &ptr, 0)) && ptr)
+		{
+			auto *verts = reinterpret_cast<PostQuadVertex1 *>(ptr);
+			fillQuad1(verts, m_bloomWidth, m_bloomHeight);
+			fillQuad1(verts + 4, m_sceneWidth, m_sceneHeight);
+			m_quadVB1->Unlock();
+		}
+	}
+	if (SUCCEEDED(pDev->CreateVertexBuffer(sizeof(PostQuadVertex2) * 4, D3DUSAGE_WRITEONLY, D3DFVF_XYZRHW | D3DFVF_TEX2, D3DPOOL_MANAGED, &m_quadVB2)) && m_quadVB2)
+	{
+		BYTE *ptr = nullptr;
+		if (SUCCEEDED(m_quadVB2->Lock(0, sizeof(PostQuadVertex2) * 4, &ptr, 0)) && ptr)
+		{
+			const float x0 = -0.5f;
+			const float y0 = -0.5f;
+			const float x1 = static_cast<float>(m_sceneWidth) - 0.5f;
+			const float y1 = static_cast<float>(m_sceneHeight) - 0.5f;
+			const PostQuadVertex2 quad[4] = {
+				{ x0, y0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f },
+				{ x1, y0, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f },
+				{ x0, y1, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f },
+				{ x1, y1, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f }
+			};
+			std::memcpy(ptr, quad, sizeof(quad));
+			m_quadVB2->Unlock();
+		}
+	}
+	if (SUCCEEDED(pDev->CreateVertexBuffer(sizeof(PostQuadVertex4) * 12, D3DUSAGE_WRITEONLY, D3DFVF_XYZRHW | D3DFVF_TEX4, D3DPOOL_MANAGED, &m_quadVB4)) && m_quadVB4)
+	{
+		BYTE *ptr = nullptr;
+		if (SUCCEEDED(m_quadVB4->Lock(0, sizeof(PostQuadVertex4) * 12, &ptr, 0)) && ptr)
+		{
+			auto *verts = reinterpret_cast<PostQuadVertex4 *>(ptr);
+			fillQuad4(verts, m_bloomWidth, m_bloomHeight, 1.5f / static_cast<float>(m_bloomWidth), 0.0f);
+			fillQuad4(verts + 4, m_bloomWidth, m_bloomHeight, 0.0f, 1.5f / static_cast<float>(m_bloomHeight));
+			fillQuad4(verts + 8, m_sceneWidth, m_sceneHeight, 1.0f / static_cast<float>(m_sceneWidth), 1.0f / static_cast<float>(m_sceneHeight));
+			m_quadVB4->Unlock();
+		}
+	}
+
 	return true;
 }
 
-bool W3DPostProcess::beginScene()
+bool W3DPostProcess::willActivate() const
 {
 	if (!TheGlobalData || !TheGlobalData->isEnablePostProcessing())
 		return false;
 
-	// GeneralsX @bugfix dx8wasm - without the copy shader the offscreen scene can never be drawn back
-	// to the back buffer, so redirecting into it leaves a black frame. A device without D3D8 pixel
-	// shaders (the WebGL backend refuses CreatePixelShader) renders straight to the back buffer.
-	if (m_psCopy == 0)
+	// GeneralsX @bugfix Mr. Meeseeks 10/12/2026 Skip offscreen post-processing pass when no enabled effect shader is available.
+	const bool canBloom = TheGlobalData->isPostProcessBloom() && m_psBloomExtract != 0 && m_psBloomBlur4Tap != 0 &&
+		(m_psBloomComposite != 0 || m_psBloomCompositeHDR != 0);
+	const bool canHDR = TheGlobalData->isPostProcessHDR() && (m_psToneMapOnly != 0 || m_psBloomCompositeHDR != 0);
+	const bool canFXAA = TheGlobalData->isPostProcessFXAA() && m_psFXAA != 0;
+	if (!canBloom && !canHDR && !canFXAA)
 		return false;
 
-	if (!TheDisplay || !TheDisplay->getFirstView())
+	return TheDisplay && TheDisplay->getFirstView();
+}
+
+bool W3DPostProcess::beginScene()
+{
+	PROFILER_SECTION_NAME("W3DPostProcess::beginScene");
+	if (!willActivate())
 		return false;
 
 	LPDIRECT3DDEVICE8 pDev = DX8Wrapper::_Get_D3D_Device8();
-	if (!pDev || pDev->TestCooperativeLevel() != D3D_OK)
+	if (!pDev)
 		return false;
 
 	int curWidth = TheDisplay ? TheDisplay->getWidth() : 0;
@@ -407,6 +494,7 @@ bool W3DPostProcess::beginScene()
 
 bool W3DPostProcess::endSceneAndApply()
 {
+	PROFILER_SECTION_NAME("W3DPostProcess::endSceneAndApply");
 	if (!m_isSceneActive)
 		return false;
 
@@ -415,6 +503,9 @@ bool W3DPostProcess::endSceneAndApply()
 	LPDIRECT3DDEVICE8 pDev = DX8Wrapper::_Get_D3D_Device8();
 	if (!pDev || !m_savedRenderTarget)
 		return false;
+
+	// GeneralsX @bugfix Mr. Meeseeks 22/12/2026 Invalidate cached DX8 state before post-processing so bypassed device writes cannot hide stale texture transforms
+	DX8Wrapper::Invalidate_Cached_Render_States();
 
 	bool doBloom = TheGlobalData ? TheGlobalData->isPostProcessBloom() : false;
 	bool doHDR = TheGlobalData ? TheGlobalData->isPostProcessHDR() : false;
@@ -443,9 +534,10 @@ bool W3DPostProcess::endSceneAndApply()
 	D3DVIEWPORT8 vpScene = {0, 0, (DWORD)m_sceneWidth, (DWORD)m_sceneHeight, 0.0f, 1.0f};
 
 	// 2. Pass: Composite / Tone-Mapping / FXAA
+	const bool canRunFXAA = doFXAA && m_psFXAA != 0 && m_compositeSurface != nullptr && m_compositeTexture != nullptr;
 	if (doBloom || doHDR)
 	{
-		IDirect3DSurface8 *destSurface = doFXAA ? m_compositeSurface : m_savedRenderTarget;
+		IDirect3DSurface8 *destSurface = canRunFXAA ? m_compositeSurface : m_savedRenderTarget;
 		pDev->SetRenderTarget(destSurface, nullptr);
 		pDev->SetViewport(&vpScene);
 
@@ -467,7 +559,7 @@ bool W3DPostProcess::endSceneAndApply()
 		}
 
 		// 3. Pass: FXAA Anti-Aliasing (if enabled after composite)
-		if (doFXAA && m_psFXAA && m_compositeTexture)
+		if (canRunFXAA)
 		{
 			pDev->SetRenderTarget(m_savedRenderTarget, nullptr);
 			pDev->SetViewport(&vpScene);
@@ -523,6 +615,11 @@ void W3DPostProcess::renderQuad(IDirect3DTexture8 *tex0, DWORD pixelShader, int 
 	float y1 = (float)height - 0.5f;
 
 	pDev->SetTexture(0, tex0);
+	for (int stage = 0; stage < 4; ++stage)
+	{
+		DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_PASSTHRU | stage);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+	}
 	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
 	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
 	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
@@ -543,6 +640,12 @@ void W3DPostProcess::renderQuad(IDirect3DTexture8 *tex0, DWORD pixelShader, int 
 		pDev->SetTexture(1, nullptr);
 		DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
 	}
+	pDev->SetTexture(2, nullptr);
+	pDev->SetTexture(3, nullptr);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_COLOROP, D3DTOP_DISABLE);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(3, D3DTSS_COLOROP, D3DTOP_DISABLE);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(3, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
 
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZENABLE, FALSE);
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZWRITEENABLE, FALSE);
@@ -561,25 +664,46 @@ void W3DPostProcess::renderQuad(IDirect3DTexture8 *tex0, DWORD pixelShader, int 
 
 	if (tex1)
 	{
-		PostQuadVertex2 quad[4] = {
-			{ x0, y0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-			{ x1, y0, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f },
-			{ x0, y1, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f },
-			{ x1, y1, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f }
-		};
 		pDev->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX2);
-		pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(PostQuadVertex2));
+		if (m_quadVB2 && width == m_sceneWidth && height == m_sceneHeight)
+		{
+			pDev->SetStreamSource(0, m_quadVB2, sizeof(PostQuadVertex2));
+			pDev->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
+		}
+		else
+		{
+			PostQuadVertex2 quad[4] = {
+				{ x0, y0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f },
+				{ x1, y0, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f },
+				{ x0, y1, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f },
+				{ x1, y1, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f }
+			};
+			pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(PostQuadVertex2));
+		}
 	}
 	else
 	{
-		PostQuadVertex1 quad[4] = {
-			{ x0, y0, 0.0f, 1.0f, 0.0f, 0.0f },
-			{ x1, y0, 0.0f, 1.0f, 1.0f, 0.0f },
-			{ x0, y1, 0.0f, 1.0f, 0.0f, 1.0f },
-			{ x1, y1, 0.0f, 1.0f, 1.0f, 1.0f }
-		};
 		pDev->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX1);
-		pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(PostQuadVertex1));
+		if (m_quadVB1 && width == m_bloomWidth && height == m_bloomHeight)
+		{
+			pDev->SetStreamSource(0, m_quadVB1, sizeof(PostQuadVertex1));
+			pDev->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
+		}
+		else if (m_quadVB1 && width == m_sceneWidth && height == m_sceneHeight)
+		{
+			pDev->SetStreamSource(0, m_quadVB1, sizeof(PostQuadVertex1));
+			pDev->DrawPrimitive(D3DPT_TRIANGLESTRIP, 4, 2);
+		}
+		else
+		{
+			PostQuadVertex1 quad[4] = {
+				{ x0, y0, 0.0f, 1.0f, 0.0f, 0.0f },
+				{ x1, y0, 0.0f, 1.0f, 1.0f, 0.0f },
+				{ x0, y1, 0.0f, 1.0f, 0.0f, 1.0f },
+				{ x1, y1, 0.0f, 1.0f, 1.0f, 1.0f }
+			};
+			pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(PostQuadVertex1));
+		}
 	}
 
 	pDev->SetPixelShader(0);
@@ -602,6 +726,8 @@ void W3DPostProcess::renderQuad4Tap(IDirect3DTexture8 *tex, DWORD pixelShader, i
 	for (int stage = 0; stage < 4; ++stage)
 	{
 		pDev->SetTexture(stage, tex);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_PASSTHRU | stage);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
 		DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
 		DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
 		DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
@@ -623,38 +749,66 @@ void W3DPostProcess::renderQuad4Tap(IDirect3DTexture8 *tex, DWORD pixelShader, i
 	else
 		pDev->SetPixelShader(0);
 
-	PostQuadVertex4 quad[4] = {
-		// Top-Left (0, 0)
-		{ x0, y0, 0.0f, 1.0f,
-		  0.0f - 1.5f * offsetU, 0.0f - 1.5f * offsetV,
-		  0.0f - 0.5f * offsetU, 0.0f - 0.5f * offsetV,
-		  0.0f + 0.5f * offsetU, 0.0f + 0.5f * offsetV,
-		  0.0f + 1.5f * offsetU, 0.0f + 1.5f * offsetV },
-
-		// Top-Right (1, 0)
-		{ x1, y0, 0.0f, 1.0f,
-		  1.0f - 1.5f * offsetU, 0.0f - 1.5f * offsetV,
-		  1.0f - 0.5f * offsetU, 0.0f - 0.5f * offsetV,
-		  1.0f + 0.5f * offsetU, 0.0f + 0.5f * offsetV,
-		  1.0f + 1.5f * offsetU, 0.0f + 1.5f * offsetV },
-
-		// Bottom-Left (0, 1)
-		{ x0, y1, 0.0f, 1.0f,
-		  0.0f - 1.5f * offsetU, 1.0f - 1.5f * offsetV,
-		  0.0f - 0.5f * offsetU, 1.0f - 0.5f * offsetV,
-		  0.0f + 0.5f * offsetU, 1.0f + 0.5f * offsetV,
-		  0.0f + 1.5f * offsetU, 1.0f + 1.5f * offsetV },
-
-		// Bottom-Right (1, 1)
-		{ x1, y1, 0.0f, 1.0f,
-		  1.0f - 1.5f * offsetU, 1.0f - 1.5f * offsetV,
-		  1.0f - 0.5f * offsetU, 1.0f - 0.5f * offsetV,
-		  1.0f + 0.5f * offsetU, 1.0f + 0.5f * offsetV,
-		  1.0f + 1.5f * offsetU, 1.0f + 1.5f * offsetV }
-	};
-
 	pDev->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX4);
-	pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(PostQuadVertex4));
+	int staticStartVertex = -1;
+	if (m_quadVB4 && m_bloomWidth > 0 && m_bloomHeight > 0 && m_sceneWidth > 0 && m_sceneHeight > 0)
+	{
+		if (width == m_bloomWidth && height == m_bloomHeight &&
+		    offsetV == 0.0f && std::fabs(offsetU - (1.5f / static_cast<float>(m_bloomWidth))) < 1e-6f)
+		{
+			staticStartVertex = 0;
+		}
+		else if (width == m_bloomWidth && height == m_bloomHeight &&
+		         offsetU == 0.0f && std::fabs(offsetV - (1.5f / static_cast<float>(m_bloomHeight))) < 1e-6f)
+		{
+			staticStartVertex = 4;
+		}
+		else if (width == m_sceneWidth && height == m_sceneHeight &&
+		         std::fabs(offsetU - (1.0f / static_cast<float>(m_sceneWidth))) < 1e-6f &&
+		         std::fabs(offsetV - (1.0f / static_cast<float>(m_sceneHeight))) < 1e-6f)
+		{
+			staticStartVertex = 8;
+		}
+	}
+
+	if (staticStartVertex >= 0)
+	{
+		pDev->SetStreamSource(0, m_quadVB4, sizeof(PostQuadVertex4));
+		pDev->DrawPrimitive(D3DPT_TRIANGLESTRIP, staticStartVertex, 2);
+	}
+	else
+	{
+		PostQuadVertex4 quad[4] = {
+			// Top-Left (0, 0)
+			{ x0, y0, 0.0f, 1.0f,
+			  0.0f - 1.5f * offsetU, 0.0f - 1.5f * offsetV,
+			  0.0f - 0.5f * offsetU, 0.0f - 0.5f * offsetV,
+			  0.0f + 0.5f * offsetU, 0.0f + 0.5f * offsetV,
+			  0.0f + 1.5f * offsetU, 0.0f + 1.5f * offsetV },
+
+			// Top-Right (1, 0)
+			{ x1, y0, 0.0f, 1.0f,
+			  1.0f - 1.5f * offsetU, 0.0f - 1.5f * offsetV,
+			  1.0f - 0.5f * offsetU, 0.0f - 0.5f * offsetV,
+			  1.0f + 0.5f * offsetU, 0.0f + 0.5f * offsetV,
+			  1.0f + 1.5f * offsetU, 0.0f + 1.5f * offsetV },
+
+			// Bottom-Left (0, 1)
+			{ x0, y1, 0.0f, 1.0f,
+			  0.0f - 1.5f * offsetU, 1.0f - 1.5f * offsetV,
+			  0.0f - 0.5f * offsetU, 1.0f - 0.5f * offsetV,
+			  0.0f + 0.5f * offsetU, 1.0f + 0.5f * offsetV,
+			  0.0f + 1.5f * offsetU, 1.0f + 1.5f * offsetV },
+
+			// Bottom-Right (1, 1)
+			{ x1, y1, 0.0f, 1.0f,
+			  1.0f - 1.5f * offsetU, 1.0f - 1.5f * offsetV,
+			  1.0f - 0.5f * offsetU, 1.0f - 0.5f * offsetV,
+			  1.0f + 0.5f * offsetU, 1.0f + 0.5f * offsetV,
+			  1.0f + 1.5f * offsetU, 1.0f + 1.5f * offsetV }
+		};
+		pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(PostQuadVertex4));
+	}
 
 	pDev->SetPixelShader(0);
 	for (int stage = 0; stage < 4; ++stage)

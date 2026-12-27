@@ -421,7 +421,7 @@ void W3DGeneralsXCreditDraw( GameWindow *window, WinInstanceData *instData )
 
 	UnicodeString ucredit;
 #ifdef __EMSCRIPTEN__
-	ucredit.translate(GX_WEB_CREDIT);   // GeneralsX @build dx8wasm - set per deployment in cmake/emscripten.cmake
+	ucredit.translate(GX_WEB_CREDIT);   // GeneralsX @build dx8wasm - set per deployment in cmake/dx8wasm.cmake
 #else
 	if (TheVersion) {
 		ucredit = TheVersion->getUnicodeProjectWatermark();

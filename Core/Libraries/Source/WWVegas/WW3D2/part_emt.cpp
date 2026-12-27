@@ -36,6 +36,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "part_emt.h"
+#include <cmath>
 #include "WWDebug/wwdebug.h"
 #include "ww3d.h"
 #include "assetmgr.h"
@@ -45,7 +46,8 @@
 #include "texture.h"
 #include "WWDebug/wwprofile.h"
 #include <limits.h>
-#include <WWLib/gcd_lcm.h>
+#include <Utility/numeric_adapter.h>
+#include <Utility/algorithm_adapter.h>
 
 
 // Global variable which is only used to communicate the worldspace emitter
@@ -111,9 +113,9 @@ ParticleEmitterClass::ParticleEmitterClass(float emit_rate, unsigned int burst_s
 	// However, it is capped both by the particle cap and by the maximum buffer size, if these are
 	// active.
 	int max_num = BurstSize * emit_rate * (max_age + 1);
-	if (max_particles > 0) max_num = MIN(max_num, max_particles);
-	if (max_buffer_size > 0) max_num = MIN(max_num, max_buffer_size);
-	max_num = MAX(max_num, 2);	// max_num of 1 causes problems
+	if (max_particles > 0) max_num = std::min(max_particles, max_num);
+	if (max_buffer_size > 0) max_num = std::min(max_buffer_size, max_num);
+	max_num = std::max(2, max_num);	// max_num of 1 causes problems
 
 	Buffer = W3DNEW ParticleBufferClass(this, max_num, color, opacity, size, rotation, orient_rnd,
 		frames, blur_times, accel/1000000.0f,max_age, future_start, tex, shader, pingpong, render_mode, frame_mode,
@@ -560,7 +562,7 @@ void ParticleEmitterClass::Create_New_Particles(const Quaternion & curr_quat, co
 	if (frametime > 100 * EmitRate) {
 		// If the loop will run over 100 times
 		unsigned int buf_size = Buffer->Get_Buffer_Size();
-		unsigned int gcd = Greatest_Common_Divisor(buf_size, BurstSize);
+		unsigned int gcd = std::gcd(buf_size, BurstSize);
 		unsigned int bursts = buf_size / gcd;
 		unsigned int cycle_time = EmitRate * bursts;
 		if (cycle_time > 1) {
@@ -672,7 +674,7 @@ void ParticleEmitterClass::Initialize_Particle(NewParticleStruct * newpart,
 		Vector3 outwards;
 		float pos_l2 = rand_pos.Length2();
 		if (pos_l2) {
-			outwards = rand_pos * (OutwardVel * WWMath::Inv_Sqrt_Legacy(pos_l2));
+			outwards = rand_pos * (OutwardVel * (1.0f / std::sqrtf(pos_l2)));
 		} else {
 			outwards.X = OutwardVel;
 			outwards.Y = 0.0f;

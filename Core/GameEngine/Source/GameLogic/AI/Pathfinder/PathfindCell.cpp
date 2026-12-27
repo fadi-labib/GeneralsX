@@ -24,6 +24,8 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "WWMath/wwmath.h"
 
+#include <Utility/algorithm_adapter.h>
+
 /**
  * Constructor
  */
@@ -79,10 +81,8 @@ Bool PathfindCell::startPathfind( PathfindCell *goalCell  )
 	DEBUG_ASSERTCRASH(m_info, ("Has to have info."));
 	m_info->m_nextOpen = nullptr;
 	m_info->m_prevOpen = nullptr;
+	m_info->m_openHeapIndex = -1;
 	m_info->m_pathParent = nullptr;
-#if RETAIL_COMPATIBLE_PATHFINDING
-	PathfindOpenListIndex::forget(m_info);
-#endif
 	m_info->m_costSoFar = 0;		// start node, no cost to get here
 	m_info->m_totalCost = 0;
 	if (goalCell) {
@@ -500,8 +500,6 @@ void PathfindCell::forwardInsertionSortRetailCompatible(PathfindCellList& list)
 		list.m_head = this;
 		m_info->m_prevOpen = nullptr;
 		m_info->m_nextOpen = nullptr;
-		PathfindOpenListIndex::begin();
-		PathfindOpenListIndex::add(m_info);
 		return;
 	}
 
@@ -509,48 +507,18 @@ void PathfindCell::forwardInsertionSortRetailCompatible(PathfindCellList& list)
 	PathfindCell* currentCell = list.m_head;
 	PathfindCell* previousCell = nullptr;
 	UnsignedInt cellCount = 0;
-
-	if (PathfindOpenListIndex::isValid()
-		&& (PathfindOpenListIndex::isTracked(m_info) || !list.m_head->m_info || !PathfindOpenListIndex::isTracked(list.m_head->m_info)))
+	while (currentCell && cellCount < PATHFIND_CELLS_PER_FRAME && currentCell->m_info->m_totalCost <= m_info->m_totalCost)
 	{
-		// Not the list the index was built for.
-		PathfindOpenListIndex::invalidate();
-	}
-
-	// GeneralsX @performance Look the position up instead of walking to it. Below PATHFIND_CELLS_PER_FRAME entries
-	// the walk always ends behind the last entry whose cost is not higher; above it the walk can give up early.
-	if (PathfindOpenListIndex::isValid() && PathfindOpenListIndex::getCount() < PATHFIND_CELLS_PER_FRAME)
-	{
-		if (PathfindCellInfo* last = PathfindOpenListIndex::findLastNotAbove(m_info->m_totalCost))
+		// Prevent a retail crash where a pathfindCell has an m_info with a dangling nextOpen pointer
+		if (currentCell->m_info->m_nextOpen && !currentCell->m_info->m_nextOpen->m_cell->m_info)
 		{
-			previousCell = last->m_cell;
-			currentCell = previousCell->getNextOpen();
+			currentCell->m_info->m_nextOpen->m_cell = nullptr;
+			currentCell->m_info->m_nextOpen = nullptr;
 		}
-	}
-	else
-	{
-		while (currentCell && cellCount < PATHFIND_CELLS_PER_FRAME && currentCell->m_info->m_totalCost <= m_info->m_totalCost)
-		{
-			// Prevent a retail crash where a pathfindCell has an m_info with a dangling nextOpen pointer
-			if (currentCell->m_info->m_nextOpen && !currentCell->m_info->m_nextOpen->m_cell->m_info)
-			{
-				currentCell->m_info->m_nextOpen->m_cell = nullptr;
-				currentCell->m_info->m_nextOpen = nullptr;
-			}
 
-			cellCount++;
-			previousCell = currentCell;
-			currentCell = currentCell->getNextOpen();
-		}
-	}
-
-	if (PathfindOpenListIndex::isValid())
-	{
-		// A walk that gave up early leaves the list unsorted.
-		if (currentCell && currentCell->m_info->m_totalCost <= m_info->m_totalCost)
-			PathfindOpenListIndex::invalidate();
-		else
-			PathfindOpenListIndex::add(m_info);
+		cellCount++;
+		previousCell = currentCell;
+		currentCell = currentCell->getNextOpen();
 	}
 
 	if (currentCell)
@@ -596,7 +564,7 @@ void PathfindCell::forwardInsertionSort(PathfindCellList& list)
 	}
 
 	// If the node needs inserting before the current list head
-	if (m_info->m_totalCost < list.m_head->m_info->m_totalCost) {
+	if (hasHigherPriority(m_info, list.m_head->m_info)) {
 		m_info->m_prevOpen = nullptr;
 		list.m_head->m_info->m_prevOpen = this->m_info;
 		m_info->m_nextOpen = list.m_head->m_info;
@@ -606,7 +574,7 @@ void PathfindCell::forwardInsertionSort(PathfindCellList& list)
 
 	// Traverse the list to find correct position
 	PathfindCell* current = list.m_head;
-	while (current->m_info->m_nextOpen && current->m_info->m_nextOpen->m_totalCost <= m_info->m_totalCost) {
+	while (current->m_info->m_nextOpen && !hasHigherPriority(m_info, current->m_info->m_nextOpen)) {
 		current = current->getNextOpen();
 	}
 
@@ -642,7 +610,7 @@ void PathfindCell::reverseInsertionSort(PathfindCellList& list)
 	}
 
 	// If the node needs inserting after the current list tail
-	if (m_info->m_totalCost >= list.m_tail->m_info->m_totalCost) {
+	if (!hasHigherPriority(m_info, list.m_tail->m_info)) {
 		m_info->m_prevOpen = list.m_tail->m_info;
 		list.m_tail->m_info->m_nextOpen = this->m_info;
 		m_info->m_nextOpen = nullptr;
@@ -652,7 +620,7 @@ void PathfindCell::reverseInsertionSort(PathfindCellList& list)
 
 	// Traverse the list to find correct position
 	PathfindCell* current = list.m_tail;
-	while (current->m_info->m_prevOpen && current->m_info->m_prevOpen->m_totalCost > m_info->m_totalCost) {
+	while (current->m_info->m_prevOpen && hasHigherPriority(m_info, current->m_info->m_prevOpen)) {
 		current = current->getPrevOpen();
 	}
 
@@ -669,69 +637,42 @@ void PathfindCell::reverseInsertionSort(PathfindCellList& list)
 	m_info->m_nextOpen = current->m_info;
 }
 
-/// put self on "open" list in ascending cost order, return new list
-void PathfindCell::putOnSortedOpenList( PathfindCellList &list )
-{
-#if RETAIL_COMPATIBLE_PATHFINDING
-	if (!s_useFixedPathfinding) {
-		forwardInsertionSortRetailCompatible(list);
-		return;
-	}
-#endif
-
-#if RETAIL_COMPATIBLE_PATHFINDING
-	PathfindOpenListIndex::invalidate();
-#endif
-
-	// TheSuperHackers @performance Mauller 20/03/2026 Implement reverse insertion sorting.
-	// Long and complex paths often append PathfindCell's, with high total path costs, to the open list.
-	// Appending and reverse traversal allow faster insertion of these cells, reducing pathfinding overhead by 50 - 66%.
-	if (list.canReverseSort(*this)) {
-		reverseInsertionSort(list);
-	}
-	else {
-		forwardInsertionSort(list);
-	}
-}
-
-/// remove self from "open" list
-void PathfindCell::removeFromOpenList( PathfindCellList &list )
+/// put self on "open" list in ascending cost order
+void PathfindCell::putOnSortedOpenList( PathfindOpenList &list )
 {
 	DEBUG_ASSERTCRASH(m_info, ("Has to have info."));
-	DEBUG_ASSERTCRASH(m_info->m_closed==FALSE && m_info->m_open==TRUE, ("Serious error - Invalid flags. jba"));
-#if RETAIL_COMPATIBLE_PATHFINDING
-	PathfindOpenListIndex::remove(m_info);
-#endif
-	if (m_info->m_nextOpen)
-		m_info->m_nextOpen->m_prevOpen = m_info->m_prevOpen;
-	else {
-		list.m_tail = getPrevOpen();
-	}
+	DEBUG_ASSERTCRASH(m_info->m_closed==FALSE && m_info->m_open==FALSE, ("Serious error - Invalid flags. jba"));
 
-	if (m_info->m_prevOpen)
-		m_info->m_prevOpen->m_nextOpen = m_info->m_nextOpen;
-	else
-		list.m_head = getNextOpen();
-
-	m_info->m_open = false;
+	m_info->m_open = true;
+	m_info->m_closed = false;
 	m_info->m_nextOpen = nullptr;
 	m_info->m_prevOpen = nullptr;
 
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7.2 O(log N) 4-ary min-heap insertion with exact tie-breaking
+	Bool useFixed = true;
+#if RETAIL_COMPATIBLE_PATHFINDING
+	useFixed = s_useFixedPathfinding;
+#endif
+	list.push(this, useFixed);
+}
+
+/// remove self from "open" list
+void PathfindCell::removeFromOpenList( PathfindOpenList &list )
+{
+	DEBUG_ASSERTCRASH(m_info, ("Has to have info."));
+	DEBUG_ASSERTCRASH(m_info->m_closed==FALSE && m_info->m_open==TRUE, ("Serious error - Invalid flags. jba"));
+	list.remove(this);
 }
 
 /// remove all cells from "open" list
-Int PathfindCell::releaseOpenList( PathfindCellList &list )
+Int PathfindCell::releaseOpenList( PathfindOpenList &list )
 {
 	Int count = 0;
-#if RETAIL_COMPATIBLE_PATHFINDING
-	PathfindOpenListIndex::invalidate();
-#endif
-	while (list.m_head) {
+	for (size_t i = 0; i < list.m_heap.size(); ++i) {
 		count++;
-		DEBUG_ASSERTCRASH(list.m_head->m_info, ("Has to have info."));
-		DEBUG_ASSERTCRASH(list.m_head->m_info->m_closed==FALSE && list.m_head->m_info->m_open==TRUE, ("Serious error - Invalid flags. jba"));
-		PathfindCell *cur = list.m_head;
-		PathfindCellInfo *curInfo = list.m_head->m_info;
+		PathfindCell *cur = list.m_heap[i].cell;
+		DEBUG_ASSERTCRASH(cur && cur->m_info, ("Has to have info."));
+		PathfindCellInfo *curInfo = cur ? cur->m_info : nullptr;
 
 #if RETAIL_COMPATIBLE_PATHFINDING
 		// TheSuperHackers @info This is only here to catch a crash point in the retail compatible pathfinding
@@ -740,21 +681,20 @@ Int PathfindCell::releaseOpenList( PathfindCellList &list )
 		if(!curInfo && !s_useFixedPathfinding) {
 			s_useFixedPathfinding = true;
 			s_forceCleanCells = true;
+			list.reset();
 			return count;
 		}
 #endif
 
-		if (curInfo->m_nextOpen) {
-			list.m_head = curInfo->m_nextOpen->m_cell;
-		} else {
-			list.reset();
-		}
+		DEBUG_ASSERTCRASH(curInfo->m_closed==FALSE && curInfo->m_open==TRUE, ("Serious error - Invalid flags. jba"));
 		DEBUG_ASSERTCRASH(cur == curInfo->m_cell, ("Bad backpointer in PathfindCellInfo"));
+		curInfo->m_openHeapIndex = -1;
 		curInfo->m_nextOpen = nullptr;
 		curInfo->m_prevOpen = nullptr;
 		curInfo->m_open = FALSE;
 		cur->releaseInfo();
 	}
+	list.reset();
 	return count;
 }
 
@@ -900,28 +840,45 @@ Bool PathfindCell::isObstacleFence() const
 #endif
 }
 
+// TheSuperHackers @bugfix Mauller 21/11/2026 Improve distance to goal evaluation.
+// The octile distance uses the same 10/14 movement weights as the grid to prevent distance overestimation.
+static UnsignedInt octileDistance(const PathfindCell *start, const PathfindCell *finish)
+{
+	DEBUG_ASSERTCRASH(start->hasInfo() && finish->hasInfo(), ("Has to have info."));
+	const Int dx = abs(start->getXIndex() - finish->getXIndex());
+	const Int dy = abs(start->getYIndex() - finish->getYIndex());
+
+	return COST_ORTHOGONAL * std::max(dy, dx) + (COST_DIAGONAL - COST_ORTHOGONAL) * std::min(dy, dx);
+}
+
 UnsignedInt PathfindCell::costToGoal( PathfindCell *goal )
 {
 	DEBUG_ASSERTCRASH(m_info, ("Has to have info."));
-	Int dx = m_info->m_pos.x - goal->getXIndex();
-	Int dy = m_info->m_pos.y - goal->getYIndex();
+#if RETAIL_COMPATIBLE_PATHFINDING
+	if (!s_useFixedPathfinding)
+	{
+		Int dx = m_info->m_pos.x - goal->getXIndex();
+		Int dy = m_info->m_pos.y - goal->getYIndex();
 #define NO_REAL_DIST
 #ifdef REAL_DIST
-	Int cost = COST_ORTHOGONAL*WWMath::Sqrt((float)(dx*dx + dy*dy));
+		Int cost = COST_ORTHOGONAL*WWMath::Sqrt((float)(dx*dx + dy*dy));
 #else
-	if (dx<0) dx = -dx;
-	if (dy<0) dy = -dy;
-	Int cost;
-	if (dx>dy) {
-		cost= COST_ORTHOGONAL*dx + (COST_ORTHOGONAL*dy)/2;
-	}	else {
-		cost= COST_ORTHOGONAL*dy + (COST_ORTHOGONAL*dx)/2;
-	}
-
+		if (dx<0) dx = -dx;
+		if (dy<0) dy = -dy;
+		Int cost;
+		if (dx>dy) {
+			cost= COST_ORTHOGONAL*dx + (COST_ORTHOGONAL*dy)/2;
+		}	else {
+			cost= COST_ORTHOGONAL*dy + (COST_ORTHOGONAL*dx)/2;
+		}
 #endif
-
-
-	return cost;
+		return cost;
+	}
+	else
+#endif
+	{
+		return octileDistance(this, goal);
+	}
 }
 
 UnsignedInt PathfindCell::costToHierGoal( PathfindCell *goal )
@@ -931,10 +888,19 @@ UnsignedInt PathfindCell::costToHierGoal( PathfindCell *goal )
 		DEBUG_CRASH( ("Has to have info.") );
 		return 100000; //...patch hack 1.01
 	}
-	Int dx = m_info->m_pos.x - goal->getXIndex();
-	Int dy = m_info->m_pos.y - goal->getYIndex();
-	Int cost = REAL_TO_INT_FLOOR(COST_ORTHOGONAL*WWMath::Sqrt((float)(dx*dx + dy*dy)) + 0.5f);
-	return cost;
+#if RETAIL_COMPATIBLE_PATHFINDING
+	if (!s_useFixedPathfinding)
+	{
+		Int dx = m_info->m_pos.x - goal->getXIndex();
+		Int dy = m_info->m_pos.y - goal->getYIndex();
+		Int cost = REAL_TO_INT_FLOOR(COST_ORTHOGONAL*WWMath::Sqrt((float)(dx*dx + dy*dy)) + 0.5f);
+		return cost;
+	}
+	else
+#endif
+	{
+		return octileDistance(this, goal);
+	}
 }
 
 UnsignedInt PathfindCell::costSoFar( PathfindCell *parent )
