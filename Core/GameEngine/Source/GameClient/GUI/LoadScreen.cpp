@@ -152,6 +152,20 @@ static const Int TELETYPE_UPDATE_FREQ = 2; // how many frames between teletype u
 // LoadScreen Class
 //-----------------------------------------------------------------------------
 
+#ifdef __EMSCRIPTEN__
+extern void wasm_present_blocking_frame();	// GameEngine.cpp
+#endif
+
+// GeneralsX @bugfix fadi 27/12/2026 A browser shows the canvas only when the game thread returns to
+// its event loop, and load screens and their movies never do: the picture stayed black or frozen
+// while the sound played. Hand each finished frame to the page instead. Does nothing elsewhere.
+static void presentBlockingFrame()
+{
+#ifdef __EMSCRIPTEN__
+	wasm_present_blocking_frame();
+#endif
+}
+
 LoadScreen::LoadScreen()
 {
 	m_loadScreen = nullptr;
@@ -173,6 +187,7 @@ void LoadScreen::update( Int percent )
 	TheDisplay->update();
 	// redraw all views, update the GUI
 	TheDisplay->draw();
+	presentBlockingFrame();
 
 	setFPMode();
 }
@@ -595,6 +610,7 @@ void SinglePlayerLoadScreen::init( GameInfo *game )
 
 			// redraw all views, update the GUI
 			TheDisplay->draw();
+			presentBlockingFrame();
 		}
 
 #if !RTS_GENERALS
@@ -603,6 +619,7 @@ void SinglePlayerLoadScreen::init( GameInfo *game )
 		m_videoStream = nullptr;
 		m_loadScreen->winGetInstanceData()->setVideoBuffer( nullptr );
 		TheDisplay->draw();
+		presentBlockingFrame();
 #endif
 	}
 	else
@@ -649,6 +666,7 @@ void SinglePlayerLoadScreen::init( GameInfo *game )
 
 			TheWindowManager->update();
 			TheDisplay->draw();
+			presentBlockingFrame();
 			Sleep(100);
 			currTime = timeGetTime();
 		}
@@ -656,6 +674,7 @@ void SinglePlayerLoadScreen::init( GameInfo *game )
 
 		TheWindowManager->update();
 		TheDisplay->draw();
+		presentBlockingFrame();
 
 	}
 	setFPMode();
@@ -1115,6 +1134,7 @@ void ChallengeLoadScreen::init( GameInfo *game )
 
 			// redraw all views, update the GUI
 			TheDisplay->draw();
+			presentBlockingFrame();
 
 			TheAudio->update();
 		}
@@ -1154,6 +1174,7 @@ void ChallengeLoadScreen::init( GameInfo *game )
 
 			TheWindowManager->update();
 			TheDisplay->draw();
+			presentBlockingFrame();
 			Sleep(100);
 			currTime = timeGetTime();
 		}
@@ -1161,6 +1182,7 @@ void ChallengeLoadScreen::init( GameInfo *game )
 		m_wndVideoManager->update();
 		TheWindowManager->update();
 		TheDisplay->draw();
+		presentBlockingFrame();
 	}
 	setFPMode();
 

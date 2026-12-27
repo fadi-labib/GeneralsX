@@ -64,6 +64,7 @@
 #include "GameLogic/Weapon.h"
 #include "GameLogic/Module/UpdateModule.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameLogic/DatasetDump.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/RebuildHoleBehavior.h"
 #include "GameLogic/Module/SupplyTruckAIUpdate.h"
@@ -106,6 +107,10 @@ m_retreatTimer(2 * LOGICFRAMES_PER_SECOND),
 m_captureTimer(5 * LOGICFRAMES_PER_SECOND),
 m_hijackTimer(5 * LOGICFRAMES_PER_SECOND)
 {
+	for (Int blocked = 0; blocked < MAX_BLOCKED_SUPPLIES; ++blocked) {
+		m_blockedSupply[blocked] = INVALID_ID;
+		m_blockedSupplyUntil[blocked] = 0;
+	}
 	m_frameLastBuildingBuilt = TheGameLogic->getFrame();
 	m_maverickLastEnemyPos.zero();
 	p->setCanBuildUnits(false); // turn off ai production by default.
@@ -547,6 +552,7 @@ Object *AIPlayer::buildStructureNow(const ThingTemplate *bldgPlan, BuildListInfo
 Object *AIPlayer::buildStructureWithDozer(const ThingTemplate *bldgPlan, BuildListInfo *info)
 {
 	// Find a dozer.
+	DatasetStepTimer timer(bldgPlan->getName().str());
 	Object *dozer = findDozer(info->getLocation());
 	if (dozer==nullptr) {
 		return nullptr;
@@ -649,6 +655,7 @@ Object *AIPlayer::buildStructureWithDozer(const ThingTemplate *bldgPlan, BuildLi
 	}
 
 	TheTerrainVisual->removeAllBibs();	// isLocationLegalToBuild adds bib feedback, turn it off.  jba.
+	timer.step("place");
 	if (!TheAI->pathfinder()->clientSafeQuickDoesPathExist(dozer->getAI()->getLocomotorSet(),
 		dozer->getPosition(), &pos)) {
 		AsciiString bldgName = bldgPlan->getName();
@@ -657,11 +664,13 @@ Object *AIPlayer::buildStructureWithDozer(const ThingTemplate *bldgPlan, BuildLi
 		dozer->setPosition(&pos);
 	}
 
+	timer.step("path");
 	Object *bldg = TheBuildAssistant->buildObjectNow( dozer,
 																						bldgPlan,
 																						&pos,
 																						angle,
 																						m_player );
+	timer.step("create");
 
 
 
@@ -721,6 +730,11 @@ Object *AIPlayer::buildStructureWithDozer(const ThingTemplate *bldgPlan, BuildLi
 		info->setObjectID( bldg->getID() );
 		info->setObjectTimestamp( TheGameLogic->getFrame()+1 );	// Has to be non-zero, so add 1.
 		info->setUnderConstruction(true);
+		if (DatasetDump_aiLogOn()) {
+			AsciiString bldgMsg = "build structure ";
+			bldgMsg.concat(bldgPlan->getName());
+			DatasetDump_aiMessage(bldgMsg.str());
+		}
 
 		if (TheGlobalData->m_debugAI) {
 			AsciiString bldgName = bldgPlan->getName();
@@ -806,7 +820,7 @@ void AIPlayer::processBaseBuilding()
 			if (info->getObjectID()==INVALID_ID && info->getObjectTimestamp()>0) {
 				// this object was built at some time, and got destroyed at or near objectTimestamp.
 				// Wait a few seconds before initiating a rebuild.
-				if (info->getObjectTimestamp()+TheAI->getAiData()->m_rebuildDelaySeconds*LOGICFRAMES_PER_SECOND > TheGameLogic->getFrame()) {
+				if (info->getObjectTimestamp()+aiRates(m_player).m_rebuildDelaySeconds*LOGICFRAMES_PER_SECOND > TheGameLogic->getFrame()) {
 					continue;
 				}	else {
 					DEBUG_LOG(("Enabling rebuild for %s", info->getTemplateName().str()));
@@ -832,11 +846,11 @@ void AIPlayer::processBaseBuilding()
 						info->decrementNumRebuilds();
 
 						m_readyToBuildStructure = false;
-						m_structureTimer = TheAI->getAiData()->m_structureSeconds*static_cast<float>(LOGICFRAMES_PER_SECOND);
-						if (m_player->getMoney()->countMoney() < TheAI->getAiData()->m_resourcesPoor) {
-							m_structureTimer = m_structureTimer/TheAI->getAiData()->m_structuresPoorMod;
-						}	else if (m_player->getMoney()->countMoney() > TheAI->getAiData()->m_resourcesWealthy) {
-							m_structureTimer = m_structureTimer/TheAI->getAiData()->m_structuresWealthyMod;
+						m_structureTimer = aiRates(m_player).m_structureSeconds*static_cast<float>(LOGICFRAMES_PER_SECOND);
+						if (m_player->getMoney()->countMoney() < aiRates(m_player).m_resourcesPoor) {
+							m_structureTimer = m_structureTimer/aiRates(m_player).m_structuresPoorMod;
+						}	else if (m_player->getMoney()->countMoney() > aiRates(m_player).m_resourcesWealthy) {
+							m_structureTimer = m_structureTimer/aiRates(m_player).m_structuresWealthyMod;
 						}
 						m_frameLastBuildingBuilt = TheGameLogic->getFrame();
 						// only build one building per delay loop
@@ -868,11 +882,11 @@ void AIPlayer::processBaseBuilding()
 								info->decrementNumRebuilds();
 
 								m_readyToBuildStructure = false;
-								m_structureTimer = TheAI->getAiData()->m_structureSeconds*LOGICFRAMES_PER_SECOND;
-								if (m_player->getMoney()->countMoney() < TheAI->getAiData()->m_resourcesPoor) {
-									m_structureTimer = m_structureTimer/TheAI->getAiData()->m_structuresPoorMod;
-								}	else if (m_player->getMoney()->countMoney() > TheAI->getAiData()->m_resourcesWealthy) {
-									m_structureTimer = m_structureTimer/TheAI->getAiData()->m_structuresWealthyMod;
+								m_structureTimer = aiRates(m_player).m_structureSeconds*LOGICFRAMES_PER_SECOND;
+								if (m_player->getMoney()->countMoney() < aiRates(m_player).m_resourcesPoor) {
+									m_structureTimer = m_structureTimer/aiRates(m_player).m_structuresPoorMod;
+								}	else if (m_player->getMoney()->countMoney() > aiRates(m_player).m_resourcesWealthy) {
+									m_structureTimer = m_structureTimer/aiRates(m_player).m_structuresWealthyMod;
 								}
 								m_frameLastBuildingBuilt = TheGameLogic->getFrame();
 								// only build one building per delay loop
@@ -1045,7 +1059,7 @@ Bool AIPlayer::isLocationSafe(const Coord3D *pos, const ThingTemplate *tthing )
 	if (tthing == nullptr) return 0;
 
 	// See if we have enemies.
-	Real radius = TheAI->getAiData()->m_supplyCenterSafeRadius;
+	Real radius = aiRates(m_player).m_supplyCenterSafeRadius;
 	radius += tthing->getTemplateGeometryInfo().getBoundingCircleRadius();
 
 	// only consider enemies.
@@ -1646,7 +1660,7 @@ Bool AIPlayer::isPossibleToBuildTeam( TeamPrototype *proto, Bool requireIdleFact
 			cost += thingCost * ((unitInfo[i].maxUnits+unitInfo[i].minUnits)/2.0f);
 		}
 	}
-	cost *= TheAI->getAiData()->m_teamResourcesToBuild;
+	cost *= aiRates(m_player).m_teamResourcesToBuild;
 	if (m_player->getMoney()->countMoney() < cost)	{
 		notEnoughMoney = true;
 		return false; // too expensive
@@ -1791,7 +1805,7 @@ Bool AIPlayer::selectTeamToReinforce( Int minPriority )
 		{
 			origin = *curTeam->getFirstItemIn_TeamMemberList()->getPosition();
 		}
-		Object *unit = curTeam->tryToRecruit(curThing, &origin, TheAI->getAiData()->m_maxRecruitDistance);
+		Object *unit = curTeam->tryToRecruit(curThing, &origin, aiRates(m_player).m_maxRecruitDistance);
 		if (unit)
 		{
 			order->m_numCompleted = 1;
@@ -2102,6 +2116,17 @@ Bool AIPlayer::selectTeamToBuild()
 		}
 	}
 	if (teamProto) {
+		if (DatasetDump_aiLogOn()) {
+			// What it could have built at this priority, so a pick can be judged against its alternatives.
+			AsciiString pick = "pick team ";
+			pick.concat(teamProto->getName());
+			pick.concat(" from");
+			for (t = candidateList.begin(); t != candidateList.end(); ++t) {
+				pick.concat(" ");
+				pick.concat((*t)->getName());
+			}
+			DatasetDump_aiMessage(pick.str());
+		}
 		if (!teamProto->getTemplateInfo()->m_hasHomeLocation && !isSkirmishAI()) {
 			AsciiString teamStr = "Error : team '";
 			teamStr.concat(teamProto->getName());
@@ -2111,11 +2136,12 @@ Bool AIPlayer::selectTeamToBuild()
 		// Build it at low priority, as we have selected it automagically.
 		buildSpecificAITeam(teamProto, false);
 		m_readyToBuildTeam = false;
-		m_teamTimer = m_teamSeconds*LOGICFRAMES_PER_SECOND;
-		if (m_player->getMoney()->countMoney() < TheAI->getAiData()->m_resourcesPoor) {
-			m_teamTimer = m_teamTimer/TheAI->getAiData()->m_teamPoorMod;
-		}	else if (m_player->getMoney()->countMoney() > TheAI->getAiData()->m_resourcesWealthy) {
-			m_teamTimer = m_teamTimer/TheAI->getAiData()->m_teamWealthyMod;
+		const Real tunedTeamSeconds = aiRates(m_player).m_teamSecondsOverride;	// -aitune only; < 0 = not set
+		m_teamTimer = tunedTeamSeconds >= 0.0f ? REAL_TO_INT(tunedTeamSeconds*LOGICFRAMES_PER_SECOND) : m_teamSeconds*LOGICFRAMES_PER_SECOND;
+		if (m_player->getMoney()->countMoney() < aiRates(m_player).m_resourcesPoor) {
+			m_teamTimer = m_teamTimer/aiRates(m_player).m_teamPoorMod;
+		}	else if (m_player->getMoney()->countMoney() > aiRates(m_player).m_resourcesWealthy) {
+			m_teamTimer = m_teamTimer/aiRates(m_player).m_teamWealthyMod;
 		}
 		return true;
 	}
@@ -2348,6 +2374,17 @@ void AIPlayer::buildBySupplies(Int minimumCash, const AsciiString& thingName)
 				}
 				if (valid) break;
 			}
+			if (!valid && isMaverickAI() && tTemplate->isKindOf(KINDOF_CASH_GENERATOR) && aiRates(m_player).m_mavSupplySkip)
+			{
+				// GeneralsX @bugfix No legal site close by. It is still queued below, because buildStructureWithDozer looks
+				// further out, but Maverick must not repeat this search (up to 96 ms) every 15 seconds: look at this supply
+				// again in 2 minutes.
+				Int slot = 0;
+				for (Int i = 1; i < MAX_BLOCKED_SUPPLIES; ++i)
+					if (m_blockedSupplyUntil[i] < m_blockedSupplyUntil[slot]) slot = i;
+				m_blockedSupply[slot] = bestSupplyWarehouse->getID();
+				m_blockedSupplyUntil[slot] = TheGameLogic->getFrame() + 120*LOGICFRAMES_PER_SECOND;
+			}
 		}
 		if (valid)
 		{
@@ -2569,6 +2606,14 @@ void AIPlayer::buildSpecificBuildingNearestTeam( const AsciiString &thingName, c
 
 }
 
+Bool AIPlayer::isSupplyBlocked( ObjectID supply ) const
+{
+	for( Int i = 0; i < MAX_BLOCKED_SUPPLIES; ++i )
+		if( m_blockedSupply[ i ] == supply && TheGameLogic->getFrame() < m_blockedSupplyUntil[ i ] )
+			return TRUE;
+	return FALSE;
+}
+
 // ------------------------------------------------------------------------------------------------
 /** Find a supply center we haven't built a supply depot near yet. */
 // ------------------------------------------------------------------------------------------------
@@ -2576,6 +2621,7 @@ Object *AIPlayer::findSupplyCenter(Int minimumCash)
 {
 	Object *bestSupplyWarehouse = nullptr;
 	Real bestDistSqr = 0;
+	const Bool keepToOwnSide = !isMaverickAI() || aiRates(m_player).m_mavExpandSide;
 	Object *obj;
 	Coord3D enemyCenter;
 	enemyCenter.zero();
@@ -2597,6 +2643,9 @@ Object *AIPlayer::findSupplyCenter(Int minimumCash)
 				Int availableCash = warehouseModule->getBoxesStored()*TheGlobalData->m_baseValuePerSupplyBox;
 				if (availableCash<minimumCash) continue;
 				if( m_player->getRelationship(obj->getTeam()) == ENEMIES ) {
+					continue;
+				}
+				if( isMaverickAI() && isSupplyBlocked( obj->getID() ) ) {
 					continue;
 				}
 
@@ -2642,7 +2691,8 @@ Object *AIPlayer::findSupplyCenter(Int minimumCash)
 					}
 					if (alreadyQueued)
 						continue;
-				} else if (enemy) {
+				}
+				if (enemy && keepToOwnSide) {
 					// make sure this isn't closer to our enemy than us.
 					dx = obj->getPosition()->x - enemyCenter.x;
 					dy = obj->getPosition()->y - enemyCenter.y;
@@ -3091,7 +3141,7 @@ void AIPlayer::queueUnits()
 			}
 			while (order->isWaitingToBuild()) {
 
-				Object *unit = team->m_team->tryToRecruit(order->m_thing, &home, TheAI->getAiData()->m_maxRecruitDistance);
+				Object *unit = team->m_team->tryToRecruit(order->m_thing, &home, aiRates(m_player).m_maxRecruitDistance);
 				if (unit)
 				{
 					order->m_numCompleted++;
@@ -3447,6 +3497,7 @@ void AIPlayer::doUpgradesAndSkills()
 void AIPlayer::update()
 {
 	//USE_PERF_TIMER(AIPlayer_update)
+	DatasetDump_aiContext(m_player);	// -ailog: whose decisions the messages below are
 
 	doBaseBuilding();		// See if it's time to build another building.
 
@@ -3462,10 +3513,11 @@ void AIPlayer::update()
 
 	if (isMaverickAI())
 	{
+		const AiRates parts = aiRates(m_player);
 		doScouting();
-		doAdaptiveEconomy();
-		doTactics();
-		doRetreats();
+		if (parts.m_mavEconomy) doAdaptiveEconomy();
+		if (parts.m_mavTactics) doTactics();
+		if (parts.m_mavRetreats) doRetreats();
 		doCapture();
 		doHijack();
 	}
@@ -4969,8 +5021,10 @@ void AIPlayer::doAdaptiveEconomy()
 		return;
 	m_expansionTimer = 15 * LOGICFRAMES_PER_SECOND;
 
+	DatasetStepTimer timer( "maverickEconomy" );
 	if( !m_influence.isBuilt() )
 		rebuildInfluence();
+	timer.step( "influence" );
 
 	// GeneralsX @feature fbraz3 01/12/2026 Actively build China Speaker/Propaganda Towers near production/choke hubs
 	if( m_baseCenterSet && m_player->getMoney()->countMoney() >= 800 )
@@ -4987,6 +5041,7 @@ void AIPlayer::doAdaptiveEconomy()
 			}
 		}
 
+		timer.step( "speakerScan" );
 		if( speakerTmpl != nullptr )
 		{
 			Int speakerCount = 0;
@@ -5050,6 +5105,7 @@ void AIPlayer::doAdaptiveEconomy()
 
 	// GeneralsX @feature fbraz3 01/12/2026 Rebuild destroyed Command Center anywhere safe, or build a 2nd CC when wealthy
 	Bool savingForCC = FALSE;
+	timer.step( "speaker" );
 	{
 		const ThingTemplate *ccTmpl = nullptr;
 		for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate() )
@@ -5061,6 +5117,7 @@ void AIPlayer::doAdaptiveEconomy()
 			}
 		}
 
+		timer.step( "ccScan" );
 		if( ccTmpl != nullptr )
 		{
 			Int ccCount = 0;
@@ -5202,6 +5259,7 @@ void AIPlayer::doAdaptiveEconomy()
 			}
 		}
 	}
+	timer.step( "cc" );
 	if( savingForCC )
 		return;
 
@@ -5277,6 +5335,7 @@ void AIPlayer::doAdaptiveEconomy()
 				}
 			}
 
+			timer.step( "defenseScan" );
 			Object *dozer = findDozer( unprotectedSupply->getPosition() );
 			if( defTmpl != nullptr && dozer != nullptr && TheBuildAssistant->canMakeUnit( dozer, defTmpl ) == CANMAKE_OK )
 			{
@@ -5321,6 +5380,8 @@ void AIPlayer::doAdaptiveEconomy()
 			}
 		}
 	}
+
+	timer.step( "defense" );
 
 	// GeneralsX @feature fbraz3 02/12/2026 Build forward War Factory / Arms Dealer at safe distant expansions when wealthy
 	if( m_baseCenterSet && m_player->getMoney()->countMoney() >= 3500 )
@@ -5427,6 +5488,8 @@ void AIPlayer::doAdaptiveEconomy()
 		}
 	}
 
+	timer.step( "forward" );
+
 	// GeneralsX @feature fbraz3 01/12/2026 Inject missing support/siege units (healer / detector / siege / transport passengers) and pro faction upgrades
 	if( m_player->getMoney()->countMoney() >= 900 && !scoutInQueue() )
 	{
@@ -5531,6 +5594,7 @@ void AIPlayer::doAdaptiveEconomy()
 		}
 	}
 
+	timer.step( "support" );
 	if( TheUpgradeCenter != nullptr && m_player->getMoney()->countMoney() >= 1000 )
 	{
 		static const char *const kProUpgrades[] = {
@@ -5571,6 +5635,7 @@ void AIPlayer::doAdaptiveEconomy()
 		}
 	}
 
+	timer.step( "upgrades" );
 	if( m_player->getMoney()->countMoney() < 1500 )
 		return;
 
@@ -5589,10 +5654,28 @@ void AIPlayer::doAdaptiveEconomy()
 	if( supplyCenterName.isEmpty() )
 		return;
 
+	if( aiRates( m_player ).m_mavExpandPace )
+	{
+		const ThingTemplate *supplyTmpl = TheThingFactory->findTemplate( supplyCenterName );
+		Int have = 0;
+		if( supplyTmpl != nullptr )
+			m_player->countObjectsByThingTemplate( 1, &supplyTmpl, TRUE, &have, FALSE );	// includes unfinished ones
+		for( BuildListInfo *info = m_player->getBuildList(); info; info = info->getNext() )
+		{
+			if( info->isPriorityBuild() && info->getObjectID() == INVALID_ID && info->isBuildable() &&
+				info->getTemplateName() == supplyCenterName )
+				++have;	// already ordered
+		}
+		const Int allowed = 1 + (Int)(TheGameLogic->getFrame() / (UnsignedInt)(240 * LOGICFRAMES_PER_SECOND));
+		if( have >= allowed )
+			return;	// supply is the last step of this function
+	}
+
 	if( findSupplyCenter( 1000 ) != nullptr )
 	{
 		buildBySupplies( 1000, supplyCenterName );
 	}
+	timer.step( "supply" );
 }
 
 //----------------------------------------------------------------------------------------------------------
@@ -6598,7 +6681,7 @@ void AIPlayer::doTactics()
 	}
 
 	// GeneralsX @feature fbraz3 01/12/2026 Coordinated early rush & 70/30 balanced attack waves keeping home defense reserve
-	if( !defendingHome && now >= (UnsignedInt)(90 * LOGICFRAMES_PER_SECOND) &&
+	if( aiRates( m_player ).m_mavWaves && !defendingHome && now >= (UnsignedInt)(90 * LOGICFRAMES_PER_SECOND) &&
 		(m_maverickLastRushFrame == 0 || now - m_maverickLastRushFrame >= (UnsignedInt)(75 * LOGICFRAMES_PER_SECOND)) )
 	{
 		Coord3D rushTarget;

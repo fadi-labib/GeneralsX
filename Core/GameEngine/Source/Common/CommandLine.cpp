@@ -902,7 +902,56 @@ Int parseFactions(char *args[], int num)
 	return 1;
 }
 
-// -aidiffs a,b: per-slot AI level for -aivsai (easy|medium|hard each).
+// Per-slot level for -aidiffs: the three classic levels plus "maverick" (3), the Maverick Army AI.
+static Int wasmParseSlotDifficulty(const char* s)
+{
+	AsciiString d = s;
+	d.toLower();
+	if (d == "maverick" || d == "3") return 3;
+	return wasmParseDifficulty(s);
+}
+
+// -ailog: under -aivsai, write the AI's decisions to /tmp/gxdataset/decisions.ndjson.
+Int parseAILog(char *args[], int)
+{
+	TheWritableGlobalData->m_wasmAILog = TRUE;
+	return 1;
+}
+
+// -preloadsides: load the models of the factions in the match on the loading screen (GameLogic::startNewGame).
+Int parsePreloadSides(char *args[], int)
+{
+	TheWritableGlobalData->m_wasmPreloadSides = TRUE;
+	return 1;
+}
+
+// -logicbatch N: under -aivsai, run N logic frames per rendered frame. Nobody watches these matches and
+// drawing is nearly all of their wall time. Results are the same: logic never reads the renderer.
+Int parseLogicBatch(char *args[], int num)
+{
+	if (num > 1)
+	{
+		const Int n = atoi(args[1]);
+		TheWritableGlobalData->m_wasmLogicBatch = n < 1 ? 1 : (n > 120 ? 120 : n);
+		return 2;
+	}
+	return 1;
+}
+
+// -aitune SLOT:Key=Value[,Key=Value...]: under -aivsai, override AIData rates for ONE slot (0 or 1).
+Int parseAITune(char *args[], int num)
+{
+	if (num > 1)
+	{
+		const char* s = args[1];
+		if ((s[0] == '0' || s[0] == '1') && s[1] == ':')
+			TheWritableGlobalData->m_wasmSlotAITune[s[0] - '0'] = s + 2;
+		return 2;
+	}
+	return 1;
+}
+
+// -aidiffs a,b: per-slot AI level for -aivsai (easy|medium|hard|maverick each).
 Int parseAIDiffs(char *args[], int num)
 {
 	if (num > 1)
@@ -911,8 +960,8 @@ Int parseAIDiffs(char *args[], int num)
 		AsciiString a, b;
 		all.nextToken(&a, ",");
 		all.nextToken(&b, ",");
-		if (!a.isEmpty()) TheWritableGlobalData->m_wasmSlotAIDifficulty[0] = wasmParseDifficulty(a.str());
-		if (!b.isEmpty()) TheWritableGlobalData->m_wasmSlotAIDifficulty[1] = wasmParseDifficulty(b.str());
+		if (!a.isEmpty()) TheWritableGlobalData->m_wasmSlotAIDifficulty[0] = wasmParseSlotDifficulty(a.str());
+		if (!b.isEmpty()) TheWritableGlobalData->m_wasmSlotAIDifficulty[1] = wasmParseSlotDifficulty(b.str());
 		return 2;
 	}
 	return 1;
@@ -1676,6 +1725,10 @@ static CommandLineParam paramsForEngineInit[] =
 	{ "-aivsai", parseAIvsAI },
 	{ "-factions", parseFactions },
 	{ "-aidiffs", parseAIDiffs },
+	{ "-ailog", parseAILog },
+	{ "-preloadsides", parsePreloadSides },
+	{ "-logicbatch", parseLogicBatch },
+	{ "-aitune", parseAITune },
 	{ "-gameseed", parseGameSeed },
 	{ "-maxframes", parseMaxFrames },
 	{ "-statedump", parseStateDump },

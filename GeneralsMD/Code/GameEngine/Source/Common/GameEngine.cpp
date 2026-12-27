@@ -29,6 +29,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>  // emscripten_set_main_loop for the browser render loop
+#include <pthread.h>
 #include <exception>     // std::exception in the wasm frame's resilient catch
 #include <dx8wasm/telemetry.h>
 // W3DDisplay.cpp: applies a fullscreen resolution request queued by web/game-keys.js. Must run
@@ -860,14 +861,14 @@ void GameEngine::init()
 		// shell map has loaded (or Shell::showShell() does it when the shell map is off).
 
 #ifdef __EMSCRIPTEN__
-		// GeneralsX @build dx8wasm - skip the EA logo + sizzle intro on the normal (menu)
+		// GeneralsX @build dx8wasm - unless the movie files are there, skip the EA logo + sizzle intro on the normal (menu)
 		// boot. The Bink intro movies aren't packaged on web (MOVIES=0), and the intro
 		// state machine (GameClient::update) otherwise parks in the movie branch for a long
 		// time before showShellMap()/showShell() run. Clearing PlayIntro/PlaySizzle makes
 		// the "after intro" path run on the first frame (see the !m_playIntro -> m_afterIntro
 		// assignment below), so the main menu + shell-map backdrop appear immediately. The
 		// -file skirmish path below disables these separately for its own reasons.
-		if (TheGlobalData->m_initialFile.isEmpty())
+		if (TheGlobalData->m_initialFile.isEmpty() && !TheFileSystem->doesFileExist("Data\\English\\Movies\\EA_LOGO.BIK"))
 		{
 			TheWritableGlobalData->m_playIntro = FALSE;
 			TheWritableGlobalData->m_playSizzle = FALSE;
@@ -994,7 +995,7 @@ void GameEngine::init()
 				{
 					const Int d = TheGlobalData->m_wasmSlotAIDifficulty[ds];
 					if (aiVsAi && d >= 0)
-						slotAIState[ds] = (d >= 2) ? SLOT_BRUTAL_AI : (d == 1) ? SLOT_MED_AI : SLOT_EASY_AI;
+						slotAIState[ds] = (d == 3) ? SLOT_MAVERICK_AI : (d >= 2) ? SLOT_BRUTAL_AI : (d == 1) ? SLOT_MED_AI : SLOT_EASY_AI;
 				}
 				if (aiVsAi)
 				{
@@ -1249,6 +1250,12 @@ Int GameEngine::getPendingOfflineLogicFrames(MAYBE_UNUSED UnsignedInt logicTimeQ
 #else	//always allow this cheat key if we're in a replay game.
 	const Bool useFastMode = TheGlobalData->m_TiVOFastMode && TheGameLogic->isInReplayGame();
 #endif
+#ifdef __EMSCRIPTEN__
+	// Dataset: -aivsai -logicbatch N. Inert without the flags.
+	if (TheGlobalData->m_wasmAIvsAI && TheGlobalData->m_wasmLogicBatch > 1 && TheGameLogic->isInGame()
+		&& !TheGameLogic->isInReplayGame() && !TheFramePacer->isGameHalted())
+		return TheGlobalData->m_wasmLogicBatch;
+#endif
 	if (getSimulationRate() == 60)
 		return TheFramePacer->takeOfflineLogicFrames(useFastMode);
 	const Int logicTimeScaleFps = TheFramePacer->getActualLogicTimeScaleFps(logicTimeQueryFlags);
@@ -1375,6 +1382,12 @@ void GameEngine::update()
 				{ GX_TEL_SPAN_BEGIN(); TheGameLogic->UPDATE(); GX_TEL_SPAN_END("frame.logic"); }
 				g_wasmStressLogicMs = emscripten_get_now() - lt0;
 			} else
+			if (TheGlobalData && TheGlobalData->m_wasmAIvsAI) {
+				// Dataset: time every logic frame for the match summary (slowest frames, percentiles).
+				const double at0 = emscripten_get_now();
+				{ GX_TEL_SPAN_BEGIN(); TheGameLogic->UPDATE(); GX_TEL_SPAN_END("frame.logic"); }
+				DatasetDump_logicFrameTime(emscripten_get_now() - at0);
+			} else
 #endif
 			{ GX_TEL_SPAN_BEGIN(); TheGameLogic->UPDATE(); GX_TEL_SPAN_END("frame.logic"); }
 
@@ -1486,6 +1499,41 @@ static void wasm_stress_spawn()
 		s_spawned, (enemy && chiT) ? "yes" : "no", f);
 }
 
+// Frames drawn by a loop that does not return to the event loop (load screens and their movies).
+// The worker cannot commit its OffscreenCanvas mid-task, but it can take the picture out of it and
+// post that; the page shows it above the canvas (window.gxBlockingFrame in web/game-html.mjs) until
+// the normal frame loop draws again.
+static Int s_blockingFrames = 0;	// 0 = none shown, else 1 + normal frames drawn since
+
+EM_JS(void, gx_post_blocking_frame, (int end), {
+	if (end) { postMessage({ gxBlockingFrame: null }); return; }
+	var gl = GL.currentContext && GL.currentContext.GLctx;
+	if (!gl || !gl.canvas || !gl.canvas.transferToImageBitmap) return;
+	try {
+		var bitmap = gl.canvas.transferToImageBitmap();
+		postMessage({ gxBlockingFrame: bitmap }, [bitmap]);
+	} catch (e) {}	// a skipped picture, not a failed load
+});
+
+void wasm_present_blocking_frame()
+{
+	static Int s_pageShows = -1;
+	if (s_pageShows < 0)
+	{
+		s_pageShows = MAIN_THREAD_EM_ASM_INT({
+			var worker = PThread.pthreads[$0];
+			if (!worker || typeof window === 'undefined' || !window.gxBlockingFrame) return 0;
+			worker.addEventListener('message', function(e) {
+				if (e.data && e.data.gxBlockingFrame !== undefined) window.gxBlockingFrame(e.data.gxBlockingFrame);
+			});
+			return 1;
+		}, (int)(intptr_t)pthread_self());
+	}
+	if (!s_pageShows) return;
+	gx_post_blocking_frame(0);
+	s_blockingFrames = 1;
+}
+
 // One engine frame, driven by the browser's requestAnimationFrame. A blocking
 // while(!quit) loop never returns to the event loop, so rendered frames are never
 // composited to the canvas; emscripten_set_main_loop yields each frame so WebGL
@@ -1493,6 +1541,8 @@ static void wasm_stress_spawn()
 static void wasm_engine_frame()
 {
 	if (!TheGameEngine || TheGameEngine->getQuitting()) { emscripten_cancel_main_loop(); return; }
+	// Two normal frames after a blocking one: the canvas itself is current again.
+	if (s_blockingFrames > 0 && ++s_blockingFrames > 3) { gx_post_blocking_frame(1); s_blockingFrames = 0; }
 	gx_apply_pending_render_resolution();
 	wasm_stress_spawn();
 	DatasetDump_onEngineFrame();   // dataset (R1): -aivsai match end; inert without the flag

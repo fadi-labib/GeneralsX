@@ -1078,6 +1078,11 @@ GlobalData::GlobalData()
 	m_wasmSlotFaction[1].clear();
 	m_wasmSlotAIDifficulty[0] = -1;
 	m_wasmSlotAIDifficulty[1] = -1;
+	m_wasmAILog = FALSE;
+	m_wasmLogicBatch = 1;
+	m_wasmPreloadSides = FALSE;
+	m_wasmSlotAITune[0].clear();
+	m_wasmSlotAITune[1].clear();
 	m_wasmGameSeed = -1;
 	m_wasmMatchMaxFrames = 0;
 	m_wasmStateDumpEvery = 0;

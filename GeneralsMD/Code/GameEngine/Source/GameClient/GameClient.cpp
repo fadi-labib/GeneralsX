@@ -1266,6 +1266,32 @@ void GameClient::allocateShadows()
 	* for every building loaded, as well as any faction units/structures we can build and
 	* all their damage states */
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @performance dx8wasm - preloadAssets loads the things of ALL factions (about 650 objects).
+// This loads only those a player of this match can own, which is what the first-build stalls come from.
+void GameClient::preloadPlayerSides( TimeOfDay timeOfDay )
+{
+	for( const ThingTemplate *tTemplate = TheThingFactory->firstTemplate(); tTemplate; tTemplate = tTemplate->friend_getNextTemplate() )
+	{
+		if( !tTemplate->isKindOf( KINDOF_PRELOAD ) )
+			continue;
+		Bool wanted = FALSE;
+		for( Int i = 0; i < ThePlayerList->getPlayerCount() && !wanted; ++i )
+		{
+			const Player *p = ThePlayerList->getNthPlayer( i );
+			wanted = p && p->isPlayableSide() && p->getSide() == tTemplate->getDefaultOwningSide();
+		}
+		if( !wanted )
+			continue;
+		Drawable *draw = TheThingFactory->newDrawable( tTemplate );
+		if( draw )
+		{
+			draw->preloadAssets( timeOfDay );
+			destroyDrawable( draw );
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
 void GameClient::preloadAssets( TimeOfDay timeOfDay )
 {
 

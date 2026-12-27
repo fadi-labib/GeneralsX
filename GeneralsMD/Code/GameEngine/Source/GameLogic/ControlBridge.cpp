@@ -20,6 +20,7 @@
 #include "GameLogic/AIPlayer.h"        // AIPlayer::iterate_TeamBuildQueue, TeamInQueue (team_queue; needs Team.h)
 #include "Common/ThingTemplate.h"       // ThingTemplate::getName
 #include "Common/ThingFactory.h"        // TheThingFactory->findTemplate (train_now precondition mirror)
+#include "GameClient/TerrainVisual.h"    // TheTerrainVisual->removeAllBibs
 #include "Common/BuildAssistant.h"      // TheBuildAssistant->isPossibleToMakeUnit (train_now precondition mirror)
 #include "Common/KindOf.h"              // KINDOF_*
 #include <algorithm>                    // std::sort (threats_near_me ranking, Task 5)
@@ -88,6 +89,14 @@ static void writeCountMap(AsciiString& j, const std::vector<CountEntry>& v)
 // ---------------------------------------------------------------------------
 namespace {
 
+// Things the game keeps as objects but no player would call a unit or a building: missiles in
+// flight, wrecks, debris, satellite pings, and the off-map guns an artillery strike fires from.
+static Bool isNoise(const Object* obj)
+{
+  return obj->isEffectivelyDead() || obj->isKindOf(KINDOF_UNATTACKABLE) || obj->isKindOf(KINDOF_HULK)
+      || obj->isKindOf(KINDOF_PROJECTILE) || obj->isKindOf(KINDOF_INERT);
+}
+
 struct OwnAccum {
   std::vector<CountEntry> structures;   // building template name -> count
   std::vector<CountEntry> unitsByType;  // unit template name -> count
@@ -104,8 +113,8 @@ void ownObjectCb(Object* obj, void* ud)
   const AsciiString& nm = tt->getName();
   if (obj->isKindOf(KINDOF_STRUCTURE)) {
     bumpCount(a->structures, nm);
-  } else if (obj->isKindOf(KINDOF_INFANTRY) || obj->isKindOf(KINDOF_VEHICLE)
-          || obj->isKindOf(KINDOF_AIRCRAFT) || obj->isKindOf(KINDOF_DOZER)) {
+  } else if (!isNoise(obj) && (obj->isKindOf(KINDOF_INFANTRY) || obj->isKindOf(KINDOF_VEHICLE)
+          || obj->isKindOf(KINDOF_AIRCRAFT) || obj->isKindOf(KINDOF_DOZER))) {
     bumpCount(a->unitsByType, nm);
     ++a->unitTotal;
     if (obj->isKindOf(KINDOF_HARVESTER)) ++a->harvesters;
@@ -138,6 +147,7 @@ void enemyObjectCb(Object* obj, void* ud)
   // cannot see unscouted enemies.
   ObjectShroudStatus s = obj->getShroudedStatus(a->observerIndex);
   if (s != OBJECTSHROUD_CLEAR && s != OBJECTSHROUD_PARTIAL_CLEAR) return;
+  if (isNoise(obj)) return;
   const ThingTemplate* tt = obj->getTemplate();
   if (!tt) return;
   const AsciiString& nm = tt->getName();
@@ -170,7 +180,7 @@ struct CombatAccum {
 void combatUnitCb(Object* obj, void* ud)
 {
   CombatAccum* a = (CombatAccum*)ud;
-  if (!obj) return;
+  if (!obj || isNoise(obj)) return;
   if (obj->isKindOf(KINDOF_STRUCTURE)) return;
   if (obj->isKindOf(KINDOF_DOZER))     return;
   if (obj->isKindOf(KINDOF_HARVESTER)) return;
@@ -181,27 +191,28 @@ void combatUnitCb(Object* obj, void* ud)
   a->units.push_back(obj);
 }
 
-// Find ONE cheap/mobile unit for `scout` (spec A.5): the first INFANTRY or
-// VEHICLE object that is NOT a dozer/harvester/structure and has an AI
-// interface we can issue a MOVE order through. A dedicated recon unit would
-// be ideal (fastest/cheapest scout template), but any one mobile unit is fine
-// for v1 -- picking the FIRST such unit found keeps the op O(1) instead of
-// requiring a cost/speed comparison table we don't have yet.
+// The unit `scout` sends (spec A.5): the cheapest INFANTRY or VEHICLE that can be ordered,
+// taking an idle one over a busy one whatever they cost. Never a builder or collector.
 struct ScoutAccum {
-  Object* unit;   // first match, or NULL
+  Object* unit;
+  Bool idle;
+  Int cost;
 };
 
 void scoutUnitCb(Object* obj, void* ud)
 {
   ScoutAccum* a = (ScoutAccum*)ud;
-  if (a->unit) return;   // already found one -- first match wins
-  if (!obj) return;
+  if (!obj || isNoise(obj) || obj->isContained()) return;
   if (obj->isKindOf(KINDOF_STRUCTURE)) return;
   if (obj->isKindOf(KINDOF_DOZER))     return;
   if (obj->isKindOf(KINDOF_HARVESTER)) return;
   if (!(obj->isKindOf(KINDOF_INFANTRY) || obj->isKindOf(KINDOF_VEHICLE))) return;
-  if (!obj->getAIUpdateInterface())    return;   // must be commandable
-  a->unit = obj;
+  AIUpdateInterface* ai = obj->getAIUpdateInterface();
+  if (!ai || !obj->getTemplate())      return;   // must be commandable
+  const Bool idle = ai->isIdle();
+  const Int cost = obj->getTemplate()->calcCostToBuild(obj->getControllingPlayer());
+  if (a->unit && (a->idle != idle ? a->idle : a->cost <= cost)) return;
+  a->unit = obj; a->idle = idle; a->cost = cost;
 }
 
 // Production queue scrape (Task 7): one entry per in-progress unit/upgrade across all of our
@@ -220,7 +231,7 @@ void prodCb(Object* obj, void* ud)
     a->json.concat("{\"factory\":\""); jsonEscape(a->json, obj->getTemplate()->getName().str());
     a->json.concat("\",\"item\":\""); jsonEscape(a->json, item.str());
     AsciiString t; t.format("\",\"kind\":\"%s\",\"percent\":%d,\"remaining\":%d}",
-                            isUnit ? "unit" : "upgrade", (Int)e->getPercentComplete(), e->getProductionQuantityRemaining());
+                            isUnit ? "unit" : "upgrade", min(100, (Int)e->getPercentComplete()), e->getProductionQuantityRemaining());
     a->json.concat(t);
   }
 }
@@ -587,6 +598,7 @@ static const LogicalMap kLogicalMap[] = {
   { "war_factory",    "WarFactory ArmsDealer" },
   { "airfield",       "Airfield Helipad" },
   { "defense_turret", "Gatling Gattling Stinger Firebase Bunker Patriot Tunnel" },
+  { "tech_center",    "PropagandaCenter StrategyCenter Palace" },
   { "superweapon",    "ParticleCannon MissileSilo ScudStorm NuclearMissile Nuke" },
 };
 
@@ -1096,6 +1108,56 @@ AsciiString ControlBridge::observe(Int playerIndex)
 // re-install reused original nodes (Phase 0's spike aliased them, which only
 // survived because the pool didn't reclaim immediately).
 // ---------------------------------------------------------------------------
+// Supply centers and base defenses are not in a skirmish AI's build list: its scripts order them
+// with these two calls, which pick the site themselves (next to unclaimed supplies; on the base's
+// front) and add the building to the build list. They report nothing, so compare the list's length.
+static AsciiString buildOffPlan(Player* p, Bool supply)
+{
+  AsciiString tmpl;
+  if (supply) {
+    // This side's own one: canBuild() checks prerequisites only, and would let China pick a GLA stash.
+    Int best = 0;
+    for (const ThingTemplate* t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate()) {
+      if (!t->isKindOf(KINDOF_STRUCTURE) || !t->isKindOf(KINDOF_CASH_GENERATOR) ||
+          t->getDefaultOwningSide().compareNoCase(p->getSide()) != 0 ||
+          !matchesAnyKeyword(t->getName().str(), "SupplyCenter SupplyStash") || !p->canBuild(t)) continue;
+      const Int cost = t->calcCostToBuild(p);
+      if (tmpl.isEmpty() || cost < best) { tmpl = t->getName(); best = cost; }
+    }
+    if (tmpl.isEmpty())
+      return "{\"accepted\":false,\"reason\":\"cannot build a supply center now: a required building is missing (usually a finished power plant)\"}";
+  }
+  // buildBySupplies queues the building even where it is not allowed; take that one back out.
+  auto headIsIllegal = [p, &tmpl]() -> Bool {
+    BuildListInfo* head = p->getBuildList();
+    const ThingTemplate* t = TheThingFactory->findTemplate(tmpl);
+    if (!head || !t) return FALSE;
+    const Bool bad = TheBuildAssistant->isLocationLegalToBuild(head->getLocation(), t, head->getAngle(),
+                       BuildAssistant::NO_OBJECT_OVERLAP, NULL, p) != LBC_OK;
+    TheTerrainVisual->removeAllBibs();
+    return bad;
+  };
+  Int before = 0, after = 0;
+  for (BuildListInfo* n = p->getBuildList(); n; n = n->getNext()) ++before;
+  if (supply) p->buildBySupplies(1000, tmpl); else p->buildBaseDefense(FALSE);
+  for (BuildListInfo* n = p->getBuildList(); n; n = n->getNext()) ++after;
+  if (supply && after > before && headIsIllegal()) {
+    BuildListInfo* head = p->getBuildList();
+    BuildListInfo* rest = head->getNext();
+    head->setNextBuildList(NULL);
+    p->setBuildList(rest);          // deletes the old list, which is now only `head`
+    after = before;
+  }
+  if (after <= before)
+    return supply ? "{\"accepted\":false,\"reason\":\"no unclaimed supplies with a free building site near them\"}"
+                  : "{\"accepted\":false,\"reason\":\"no free site for another base defense\"}";
+  if (!supply && p->getBuildList()) tmpl = p->getBuildList()->getTemplateName();   // addToPriorityBuildList puts it first
+  AsciiString result = "{\"accepted\":true,\"effect\":\"requested_now\",\"template\":\"";
+  jsonEscape(result, tmpl.str());
+  result.concat("\"}");
+  return result;
+}
+
 AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
 {
   if (op == "set_build_list") {
@@ -1139,7 +1201,9 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
     //    items with no matching node are dropped (faction can't build them).
     std::vector<char> usedFlag(nodes.size(), 0);
     std::vector<BuildListInfo*> neworder;
+    std::vector<AsciiString> dropped;   // reported back: an order must not vanish without a word
     for (const AsciiString& want : order) {
+      const size_t before = neworder.size();
       for (size_t i = 0; i < nodes.size(); ++i) {
         if (usedFlag[i]) continue;
         if (templateMatchesRequest(nodes[i]->getTemplateName().str(), want)) {
@@ -1148,6 +1212,7 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
           break;
         }
       }
+      if (neworder.size() == before) dropped.push_back(want);
     }
     const Int matched = (Int)neworder.size();
 
@@ -1185,6 +1250,12 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
       first = FALSE;
       result.concat('"');
       jsonEscape(result, logi ? logi : tmpl);
+      result.concat('"');
+    }
+    result.concat("],\"dropped\":[");
+    for (size_t i = 0; i < dropped.size(); ++i) {
+      result.concat(i ? ",\"" : "\"");
+      jsonEscape(result, dropped[i].str());
       result.concat('"');
     }
     result.concat("]}");
@@ -1236,7 +1307,9 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
     //    kLogicalMap's per-faction table.
     std::vector<TeamPrototype*> touched;   // dedup, first-seen order (for readback)
     Int mutatedCount = 0;
+    AsciiString unmatched;   // requested units no team contains, as JSON strings
     for (const TeamPriorityReq& te : teams) {
+      const Int before = mutatedCount;
       for (TeamPrototype* proto : *p->getPlayerTeams()) {
         if (!proto) continue;
         const TeamTemplateInfo* info = proto->getTemplateInfo();
@@ -1257,6 +1330,12 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
         Bool already = FALSE;
         for (TeamPrototype* t : touched) if (t == proto) { already = TRUE; break; }
         if (!already) touched.push_back(proto);
+      }
+      if (mutatedCount == before) {
+        if (!unmatched.isEmpty()) unmatched.concat(',');
+        unmatched.concat('"');
+        jsonEscape(unmatched, te.unit.str());
+        unmatched.concat('"');
       }
     }
 
@@ -1279,6 +1358,8 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
       tmp.format("\",\"priority\":%d}", proto->getTemplateInfo()->m_productionPriority);
       result.concat(tmp);
     }
+    result.concat("],\"unmatched\":[");
+    result.concat(unmatched);
     result.concat("]}");
     return result;
   }
@@ -1288,14 +1369,15 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
     // region's center. Fog only ANNOTATES the reply (a warning) — it NEVER gates
     // the order. Rejection is resource-only (no combat units) or unknown-region.
 
-    // 1) Parse args.target_region (+ optional commit) depth/scope-aware.
-    AsciiString targetRegion, commit;
+    // 1) Parse args.target_region (+ optional keep_home) depth/scope-aware.
+    AsciiString targetRegion;
+    Int keepHome = 0;                    // units nearest our base that stay (0 = everybody goes)
     const char* argsVal = jsonFindValue(req, "args");
     if (argsVal && *argsVal == '{') {
       const char* argsEnd = jsonMatchBracket(argsVal);
       if (argsEnd) {
         jsonReadStrIn(argsVal, argsEnd, "target_region", targetRegion);
-        jsonReadStrIn(argsVal, argsEnd, "commit", commit);   // "all"|"ready_only"; see note below
+        jsonReadIntIn(argsVal, argsEnd, "keep_home", keepHome);
       }
     }
     if (targetRegion.isEmpty())
@@ -1360,11 +1442,20 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
     //    player order) and what triggers setGoalPositionClipped (AIUpdate.cpp:355-
     //    360, so the goal position gets clamped to the map instead of an AI-only
     //    order being allowed to target off-map points). This is a command-source
-    //    tag only; it does not require any UI/MessageStream plumbing. `commit`
-    //    (all vs ready_only) is parsed but not yet differentiated in v1: with no
-    //    per-team readiness model headless we commit every attack-role unit we
-    //    found; refining ready_only to skip in-production/garrisoned teams is
-    //    deferred like the other v1 heuristics.
+    //    tag only; it does not require any UI/MessageStream plumbing.
+    Int kept = 0;
+    if (keepHome > 0) {
+      // Nearest our own start first; those are the ones that stay. Nothing is ordered to them.
+      const Coord3D home = m_myStart >= 0 ? m_starts[m_myStart].center : *acc.units[0]->getPosition();
+      std::stable_sort(acc.units.begin(), acc.units.end(), [&home](Object* a, Object* b) {
+        const Coord3D* p = a->getPosition(); const Coord3D* q = b->getPosition();
+        return sqr(p->x - home.x) + sqr(p->y - home.y) < sqr(q->x - home.x) + sqr(q->y - home.y);
+      });
+      if (keepHome >= (Int)acc.units.size())
+        return "{\"accepted\":false,\"reason\":\"keep_home leaves nobody to attack with\"}";
+      kept = keepHome;
+      acc.units.erase(acc.units.begin(), acc.units.begin() + kept);
+    }
     Int committed = 0;
     for (Object* u : acc.units) {
       AIUpdateInterface* ai = u->getAIUpdateInterface();
@@ -1391,7 +1482,7 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
     //    "enemy_start_1" comes back as itself rather than the underlying
     //    "Player_N_Start" waypoint name.
     AsciiString result = "{\"accepted\":true,\"effect\":\"units_ordered\",\"teams_committed\":";
-    AsciiString num; num.format("%d", committed);
+    AsciiString num; num.format("%d,\"kept_home\":%d", committed, kept);
     result.concat(num);
     result.concat(",\"target\":\"");
     jsonEscape(result, targetRegion.str());
@@ -1439,7 +1530,7 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
     //    player's fog, so the moving unit must be the bridge player's own. The
     //    fallback scan (first player owning a scoutable unit) runs only when the
     //    bridge player is unset (< 0).
-    ScoutAccum acc; acc.unit = NULL;
+    ScoutAccum acc = { NULL, FALSE, 0 };
     if (m_bridgePlayerIndex >= 0) {
       Player* bp = ThePlayerList->getNthPlayer(m_bridgePlayerIndex);
       if (bp) bp->iterateObjects(scoutUnitCb, &acc);
@@ -1518,6 +1609,8 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
         tmpl = n->getTemplateName();
         break;
       }
+      if (tmpl.isEmpty() && (want == "supply_center" || want == "defense_turret"))
+        return buildOffPlan(p, want == "supply_center");
       if (tmpl.isEmpty()) {
         result = "{\"accepted\":false,\"reason\":\"";
         if (!anyMatch) {
@@ -1533,13 +1626,30 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
       p->buildSpecificBuilding(tmpl);
       result = "{\"accepted\":true,\"effect\":\"requested_now\",\"template\":\""; jsonEscape(result, tmpl.str()); result.concat("\"}");
     } else {
+      // Several teams usually contain the role. Prefer one every unit of which has a factory, then
+      // the one with the largest share of the role, then the first: "train artillery" must not pick
+      // a mixed team that cannot be built while a plain one can.
       TeamPrototype* hit = NULL;
+      Bool hitCan = FALSE; Real hitShare = 0.0f;
       for (TeamPrototype* proto : *p->getPlayerTeams()) {
         const TeamTemplateInfo* ti = proto ? proto->getTemplateInfo() : NULL;
         if (!ti) continue;
-        for (Int u = 0; u < ti->m_numUnitsInfo && !hit; ++u)
-          if (unitTemplateMatchesRequest(ti->m_unitsInfo[u].unitThingName.str(), want)) hit = proto;
-        if (hit) break;
+        const Int cnt = min(ti->m_numUnitsInfo, (Int)TeamTemplateInfo::MAX_UNIT_TYPES);
+        Int role = 0, all = 0; Bool can = TRUE;
+        for (Int u = 0; u < cnt; ++u) {
+          const Int n = max(1, ti->m_unitsInfo[u].maxUnits);
+          all += n;
+          if (unitTemplateMatchesRequest(ti->m_unitsInfo[u].unitThingName.str(), want)) role += n;
+          const ThingTemplate* thing = TheThingFactory->findTemplate(ti->m_unitsInfo[u].unitThingName);
+          if (thing && !hasFactoryForThing(p, thing)) can = FALSE;
+        }
+        if (role == 0) continue;
+        if (proto->getIsSingleton()) {
+          Team* t = TheTeamFactory ? TheTeamFactory->findTeam(proto->getName()) : NULL;
+          if (t && t->hasAnyObjects()) can = FALSE;
+        }
+        const Real share = (Real)role / (Real)all;
+        if (!hit || (can != hitCan ? can : share > hitShare)) { hit = proto; hitCan = can; hitShare = share; }
       }
       if (!hit) {
         result = "{\"accepted\":false,\"reason\":\"no team trains "; jsonEscape(result, want.str()); result.concat("\"}");
@@ -1561,6 +1671,7 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
       //      reproduced here.
       const TeamTemplateInfo* ti = hit->getTemplateInfo();
       const char* why = NULL;
+      AsciiString missing;
       if (!p->getCanBuildUnits()) {
         why = "unit building is disabled for this player";
       } else if (hit->getIsSingleton()) {
@@ -1573,7 +1684,11 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
         for (Int u = 0; u < n; ++u) {
           const ThingTemplate* thing = TheThingFactory ? TheThingFactory->findTemplate(ti->m_unitsInfo[u].unitThingName) : NULL;
           if (!thing) continue;
-          if (!hasFactoryForThing(p, thing)) { why = "required factories/tech missing"; break; }
+          if (!hasFactoryForThing(p, thing)) {
+            missing.format("required factories/tech missing for %s", thing->getName().str());
+            why = missing.str();
+            break;
+          }
         }
       }
       if (why) {
