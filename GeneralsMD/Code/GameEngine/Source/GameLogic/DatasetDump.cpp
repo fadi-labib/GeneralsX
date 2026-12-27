@@ -839,7 +839,7 @@ AiRates aiRates(const Player* player)
 	r.m_maxRecruitDistance = d->m_maxRecruitDistance;
 	r.m_skirmishBaseDefenseExtraDistance = d->m_skirmishBaseDefenseExtraDistance;
 	r.m_mavTactics = r.m_mavWaves = r.m_mavRetreats = r.m_mavEconomy = r.m_mavSupplySkip = 1;
-	r.m_mavExpandPace = r.m_mavExpandSide = 0;
+	r.m_mavExpandPace = r.m_mavExpandSide = 1;
 	if (TheGlobalData->m_wasmAIvsAI && !(TheGlobalData->m_wasmSlotAITune[0].isEmpty() && TheGlobalData->m_wasmSlotAITune[1].isEmpty()))
 	{
 		const Int slot = aivsaiSlot(player);
