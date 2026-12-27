@@ -1125,7 +1125,7 @@ static AsciiString buildOffPlan(Player* p, Bool supply)
       if (tmpl.isEmpty() || cost < best) { tmpl = t->getName(); best = cost; }
     }
     if (tmpl.isEmpty())
-      return "{\"accepted\":false,\"reason\":\"cannot build a supply center now: required buildings missing\"}";
+      return "{\"accepted\":false,\"reason\":\"cannot build a supply center now: a required building is missing (usually a finished power plant)\"}";
   }
   // buildBySupplies queues the building even where it is not allowed; take that one back out.
   auto headIsIllegal = [p, &tmpl]() -> Bool {
