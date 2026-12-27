@@ -27,6 +27,13 @@ struct AiRates
 	Real m_supplyCenterSafeRadius;
 	Real m_maxRecruitDistance;
 	Real m_skirmishBaseDefenseExtraDistance;
+	// Parts of the Maverick AI, 1 = on (always, without -aitune). A tournament of Maverick without
+	// one part against the whole shows what that part is worth.
+	Int m_mavTactics;
+	Int m_mavWaves;
+	Int m_mavRetreats;
+	Int m_mavEconomy;
+	Int m_mavSupplySkip;
 };
 AiRates aiRates(const Player* player);
 

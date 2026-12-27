@@ -107,6 +107,10 @@ m_retreatTimer(2 * LOGICFRAMES_PER_SECOND),
 m_captureTimer(5 * LOGICFRAMES_PER_SECOND),
 m_hijackTimer(5 * LOGICFRAMES_PER_SECOND)
 {
+	for (Int blocked = 0; blocked < MAX_BLOCKED_SUPPLIES; ++blocked) {
+		m_blockedSupply[blocked] = INVALID_ID;
+		m_blockedSupplyUntil[blocked] = 0;
+	}
 	m_frameLastBuildingBuilt = TheGameLogic->getFrame();
 	m_maverickLastEnemyPos.zero();
 	p->setCanBuildUnits(false); // turn off ai production by default.
@@ -2370,6 +2374,18 @@ void AIPlayer::buildBySupplies(Int minimumCash, const AsciiString& thingName)
 				}
 				if (valid) break;
 			}
+			if (!valid && isMaverickAI() && tTemplate->isKindOf(KINDOF_CASH_GENERATOR) && aiRates(m_player).m_mavSupplySkip)
+			{
+				// GeneralsX @bugfix No legal site. Queuing it anyway put an impossible building first in the build list, and
+				// Maverick repeated this whole search (up to 96 ms) every 15 seconds. Leave this supply alone for 2 minutes.
+				TheTerrainVisual->removeAllBibs();
+				Int slot = 0;
+				for (Int i = 1; i < MAX_BLOCKED_SUPPLIES; ++i)
+					if (m_blockedSupplyUntil[i] < m_blockedSupplyUntil[slot]) slot = i;
+				m_blockedSupply[slot] = bestSupplyWarehouse->getID();
+				m_blockedSupplyUntil[slot] = TheGameLogic->getFrame() + 120*LOGICFRAMES_PER_SECOND;
+				return;
+			}
 		}
 		if (valid)
 		{
@@ -2591,6 +2607,14 @@ void AIPlayer::buildSpecificBuildingNearestTeam( const AsciiString &thingName, c
 
 }
 
+Bool AIPlayer::isSupplyBlocked( ObjectID supply ) const
+{
+	for( Int i = 0; i < MAX_BLOCKED_SUPPLIES; ++i )
+		if( m_blockedSupply[ i ] == supply && TheGameLogic->getFrame() < m_blockedSupplyUntil[ i ] )
+			return TRUE;
+	return FALSE;
+}
+
 // ------------------------------------------------------------------------------------------------
 /** Find a supply center we haven't built a supply depot near yet. */
 // ------------------------------------------------------------------------------------------------
@@ -2619,6 +2643,9 @@ Object *AIPlayer::findSupplyCenter(Int minimumCash)
 				Int availableCash = warehouseModule->getBoxesStored()*TheGlobalData->m_baseValuePerSupplyBox;
 				if (availableCash<minimumCash) continue;
 				if( m_player->getRelationship(obj->getTeam()) == ENEMIES ) {
+					continue;
+				}
+				if( isMaverickAI() && isSupplyBlocked( obj->getID() ) ) {
 					continue;
 				}
 
@@ -3485,10 +3512,11 @@ void AIPlayer::update()
 
 	if (isMaverickAI())
 	{
+		const AiRates parts = aiRates(m_player);
 		doScouting();
-		doAdaptiveEconomy();
-		doTactics();
-		doRetreats();
+		if (parts.m_mavEconomy) doAdaptiveEconomy();
+		if (parts.m_mavTactics) doTactics();
+		if (parts.m_mavRetreats) doRetreats();
 		doCapture();
 		doHijack();
 	}
@@ -6635,7 +6663,7 @@ void AIPlayer::doTactics()
 	}
 
 	// GeneralsX @feature fbraz3 01/12/2026 Coordinated early rush & 70/30 balanced attack waves keeping home defense reserve
-	if( !defendingHome && now >= (UnsignedInt)(90 * LOGICFRAMES_PER_SECOND) &&
+	if( aiRates( m_player ).m_mavWaves && !defendingHome && now >= (UnsignedInt)(90 * LOGICFRAMES_PER_SECOND) &&
 		(m_maverickLastRushFrame == 0 || now - m_maverickLastRushFrame >= (UnsignedInt)(75 * LOGICFRAMES_PER_SECOND)) )
 	{
 		Coord3D rushTarget;
