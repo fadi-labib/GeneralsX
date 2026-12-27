@@ -29,6 +29,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>  // emscripten_set_main_loop for the browser render loop
+#include <pthread.h>
 #include <exception>     // std::exception in the wasm frame's resilient catch
 #include <dx8wasm/telemetry.h>
 // W3DDisplay.cpp: applies a fullscreen resolution request queued by web/game-keys.js. Must run
@@ -1498,6 +1499,39 @@ static void wasm_stress_spawn()
 		s_spawned, (enemy && chiT) ? "yes" : "no", f);
 }
 
+// Frames drawn by a loop that does not return to the event loop (load screens and their movies).
+// The worker cannot commit its OffscreenCanvas mid-task, but it can take the picture out of it and
+// post that; the page shows it above the canvas (window.gxBlockingFrame in web/game-html.mjs) until
+// the normal frame loop draws again.
+static Int s_blockingFrames = 0;	// 0 = none shown, else 1 + normal frames drawn since
+
+EM_JS(void, gx_post_blocking_frame, (int end), {
+	if (end) { postMessage({ gxBlockingFrame: null }); return; }
+	var gl = GL.currentContext && GL.currentContext.GLctx;
+	if (!gl || !gl.canvas || !gl.canvas.transferToImageBitmap) return;
+	var bitmap = gl.canvas.transferToImageBitmap();
+	postMessage({ gxBlockingFrame: bitmap }, [bitmap]);
+});
+
+void wasm_present_blocking_frame()
+{
+	static Int s_pageShows = -1;
+	if (s_pageShows < 0)
+	{
+		s_pageShows = MAIN_THREAD_EM_ASM_INT({
+			var worker = PThread.pthreads[$0];
+			if (!worker || typeof window === 'undefined' || !window.gxBlockingFrame) return 0;
+			worker.addEventListener('message', function(e) {
+				if (e.data && e.data.gxBlockingFrame !== undefined) window.gxBlockingFrame(e.data.gxBlockingFrame);
+			});
+			return 1;
+		}, (int)(intptr_t)pthread_self());
+	}
+	if (!s_pageShows) return;
+	gx_post_blocking_frame(0);
+	s_blockingFrames = 1;
+}
+
 // One engine frame, driven by the browser's requestAnimationFrame. A blocking
 // while(!quit) loop never returns to the event loop, so rendered frames are never
 // composited to the canvas; emscripten_set_main_loop yields each frame so WebGL
@@ -1505,6 +1539,8 @@ static void wasm_stress_spawn()
 static void wasm_engine_frame()
 {
 	if (!TheGameEngine || TheGameEngine->getQuitting()) { emscripten_cancel_main_loop(); return; }
+	// Two normal frames after a blocking one: the canvas itself is current again.
+	if (s_blockingFrames > 0 && ++s_blockingFrames > 3) { gx_post_blocking_frame(1); s_blockingFrames = 0; }
 	gx_apply_pending_render_resolution();
 	wasm_stress_spawn();
 	DatasetDump_onEngineFrame();   // dataset (R1): -aivsai match end; inert without the flag
