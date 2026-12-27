@@ -84,7 +84,11 @@ Real ASin(Real x)
 Real Sqrt(Real x)
 {
 #if USE_DETERMINISTIC_MATH
+#if defined(__wasm__)
+	return __builtin_sqrtf(x);	// same bits as gm_sqrtf, see wwmath.h
+#else
 	return gm_sqrtf(x);
+#endif
 #else
 	return (Real)sqrt((double)x);
 #endif
@@ -93,7 +97,11 @@ Real Sqrt(Real x)
 double Sqrt(double x)
 {
 #if USE_DETERMINISTIC_MATH
+#if defined(__wasm__)
+	return __builtin_sqrt(x);	// same bits as gm_sqrt, see wwmath.h
+#else
 	return gm_sqrt(x);
+#endif
 #else
 	return sqrt(x);
 #endif
