@@ -309,7 +309,9 @@ FFmpegVideoStream::FFmpegVideoStream(FFmpegFile* file)
 	m_ffmpegFile->setFrameCallback(onFrame);
 	m_ffmpegFile->setUserData(this);
 
-	GeneralsX::Audio::IAudioStream *audioStream = TheAudio ? TheAudio->getVideoAudioStream() : nullptr;
+	// All movies share one audio stream. One without sound must leave it alone: the portraits on the
+	// Challenge screen otherwise wipe the queued sound of the movie behind them.
+	GeneralsX::Audio::IAudioStream *audioStream = (TheAudio && m_ffmpegFile->hasAudio()) ? TheAudio->getVideoAudioStream() : nullptr;
 	if (audioStream) {
 		audioStream->reset();
 	}
@@ -335,7 +337,7 @@ FFmpegVideoStream::~FFmpegVideoStream()
 	// GeneralsX @bugfix fbraz3 20/04/2026 Stop and clear queued audio buffers so video audio
 	// does not bleed into gameplay after the loading screen closes the stream.
 	// Issue: https://github.com/fbraz3/GeneralsX/issues/38
-	if (TheAudio) {
+	if (TheAudio && m_ffmpegFile->hasAudio()) {
 		GeneralsX::Audio::IAudioStream *audioStream = TheAudio->getVideoAudioStream();
 		if (audioStream) {
 			audioStream->reset();
