@@ -37,6 +37,8 @@ struct AiRates
 	// On since 300 paired matches against Hard: 105 wins with both, 70 without.
 	Int m_mavExpandPace;	// extra supply centers arrive one every 4 minutes, close to the stock AI's pace
 	Int m_mavExpandSide;	// keep the stock 60/40 rule: no supply center closer to the enemy than to us
+	// On since 200 paired matches against Hard: 46 went better, 26 worse.
+	Int m_mavRegroupPace;	// order a lone support unit to regroup every 5 seconds, not every half second
 };
 AiRates aiRates(const Player* player);
 

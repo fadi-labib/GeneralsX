@@ -74,7 +74,7 @@
 #include "GameLogic/DatasetDump.h" // aiRates: the -aitune switches
 #else
 // The switches and timers exist in Zero Hour only; here Maverick behaves as upstream wrote it.
-struct AiRates { Int m_mavTactics = 1, m_mavWaves = 1, m_mavRetreats = 1, m_mavEconomy = 1, m_mavSupplySkip = 0, m_mavExpandPace = 0, m_mavExpandSide = 0; };
+struct AiRates { Int m_mavTactics = 1, m_mavWaves = 1, m_mavRetreats = 1, m_mavEconomy = 1, m_mavSupplySkip = 0, m_mavExpandPace = 0, m_mavExpandSide = 0, m_mavRegroupPace = 0; };
 static AiRates aiRates( const Player * ) { return AiRates(); }
 struct DatasetStepTimer { explicit DatasetStepTimer( const char * ) {} void step( const char * ) {} };
 #endif
@@ -2675,8 +2675,13 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 					}
 					if( !hasNearbyAlly )
 					{
-						Coord3D regroup = (nearestCombat != nullptr) ? *nearestCombat->getPosition() : aiPlayer.m_baseCenter;
-						ai->aiMoveToPosition( &regroup, CMD_FROM_AI );
+						// Every order starts a path search. For a unit that cannot get there it covers the whole map, so do not
+						// repeat it at every tactics step (15 frames). The ID spreads the units.
+						if( !aiRates( aiPlayer.m_player ).m_mavRegroupPace || (now / 15 + (UnsignedInt)unit->getID()) % 10 == 0 )
+						{
+							Coord3D regroup = (nearestCombat != nullptr) ? *nearestCombat->getPosition() : aiPlayer.m_baseCenter;
+							ai->aiMoveToPosition( &regroup, CMD_FROM_AI );
+						}
 						continue;
 					}
 				}
