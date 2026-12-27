@@ -1307,7 +1307,9 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
     //    kLogicalMap's per-faction table.
     std::vector<TeamPrototype*> touched;   // dedup, first-seen order (for readback)
     Int mutatedCount = 0;
+    AsciiString unmatched;   // requested units no team contains, as JSON strings
     for (const TeamPriorityReq& te : teams) {
+      const Int before = mutatedCount;
       for (TeamPrototype* proto : *p->getPlayerTeams()) {
         if (!proto) continue;
         const TeamTemplateInfo* info = proto->getTemplateInfo();
@@ -1328,6 +1330,12 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
         Bool already = FALSE;
         for (TeamPrototype* t : touched) if (t == proto) { already = TRUE; break; }
         if (!already) touched.push_back(proto);
+      }
+      if (mutatedCount == before) {
+        if (!unmatched.isEmpty()) unmatched.concat(',');
+        unmatched.concat('"');
+        jsonEscape(unmatched, te.unit.str());
+        unmatched.concat('"');
       }
     }
 
@@ -1350,6 +1358,8 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
       tmp.format("\",\"priority\":%d}", proto->getTemplateInfo()->m_productionPriority);
       result.concat(tmp);
     }
+    result.concat("],\"unmatched\":[");
+    result.concat(unmatched);
     result.concat("]}");
     return result;
   }

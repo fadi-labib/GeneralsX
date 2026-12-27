@@ -1509,8 +1509,10 @@ EM_JS(void, gx_post_blocking_frame, (int end), {
 	if (end) { postMessage({ gxBlockingFrame: null }); return; }
 	var gl = GL.currentContext && GL.currentContext.GLctx;
 	if (!gl || !gl.canvas || !gl.canvas.transferToImageBitmap) return;
-	var bitmap = gl.canvas.transferToImageBitmap();
-	postMessage({ gxBlockingFrame: bitmap }, [bitmap]);
+	try {
+		var bitmap = gl.canvas.transferToImageBitmap();
+		postMessage({ gxBlockingFrame: bitmap }, [bitmap]);
+	} catch (e) {}	// a skipped picture, not a failed load
 });
 
 void wasm_present_blocking_frame()
