@@ -70,6 +70,10 @@
 
 #include <AL/alext.h>
 #include <cstdlib>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+EM_JS_DEPS(gx_openal_lookahead, "$AL");
+#endif
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -1582,6 +1586,13 @@ void OpenALAudioManager::openDevice(void)
 		setOn(false, AudioAffect_All);
 		return;
 	}
+
+#ifdef __EMSCRIPTEN__
+	// GeneralsX @bugfix Emscripten hands queued sound to the browser only 0.1 s ahead, from the page's main thread,
+	// and skips what came due while that thread was busy. Half a second covers such stalls. Stopping, pausing and
+	// volume are not delayed by it.
+	MAIN_THREAD_EM_ASM({ AL.QUEUE_LOOKAHEAD = 0.5; });
+#endif
 
 #ifdef AL_EXT_debug
 	if (alcIsExtensionPresent(m_alcDevice, "ALC_EXT_debug")) {
