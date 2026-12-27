@@ -2621,6 +2621,7 @@ Object *AIPlayer::findSupplyCenter(Int minimumCash)
 {
 	Object *bestSupplyWarehouse = nullptr;
 	Real bestDistSqr = 0;
+	const Bool keepToOwnSide = !isMaverickAI() || aiRates(m_player).m_mavExpandSide;
 	Object *obj;
 	Coord3D enemyCenter;
 	enemyCenter.zero();
@@ -2690,7 +2691,8 @@ Object *AIPlayer::findSupplyCenter(Int minimumCash)
 					}
 					if (alreadyQueued)
 						continue;
-				} else if (enemy) {
+				}
+				if (enemy && keepToOwnSide) {
 					// make sure this isn't closer to our enemy than us.
 					dx = obj->getPosition()->x - enemyCenter.x;
 					dy = obj->getPosition()->y - enemyCenter.y;
@@ -5651,6 +5653,23 @@ void AIPlayer::doAdaptiveEconomy()
 	}
 	if( supplyCenterName.isEmpty() )
 		return;
+
+	if( aiRates( m_player ).m_mavExpandPace )
+	{
+		const ThingTemplate *supplyTmpl = TheThingFactory->findTemplate( supplyCenterName );
+		Int have = 0;
+		if( supplyTmpl != nullptr )
+			m_player->countObjectsByThingTemplate( 1, &supplyTmpl, TRUE, &have, FALSE );	// includes unfinished ones
+		for( BuildListInfo *info = m_player->getBuildList(); info; info = info->getNext() )
+		{
+			if( info->isPriorityBuild() && info->getObjectID() == INVALID_ID && info->isBuildable() &&
+				info->getTemplateName() == supplyCenterName )
+				++have;	// already ordered
+		}
+		const Int allowed = 1 + (Int)(TheGameLogic->getFrame() / (UnsignedInt)(240 * LOGICFRAMES_PER_SECOND));
+		if( have >= allowed )
+			return;	// supply is the last step of this function
+	}
 
 	if( findSupplyCenter( 1000 ) != nullptr )
 	{

@@ -34,6 +34,9 @@ struct AiRates
 	Int m_mavRetreats;
 	Int m_mavEconomy;
 	Int m_mavSupplySkip;
+	// Candidates, 0 = off until matches show they help.
+	Int m_mavExpandPace;	// extra supply centers arrive one every 4 minutes, close to the stock AI's pace
+	Int m_mavExpandSide;	// keep the stock 60/40 rule: no supply center closer to the enemy than to us
 };
 AiRates aiRates(const Player* player);
 
