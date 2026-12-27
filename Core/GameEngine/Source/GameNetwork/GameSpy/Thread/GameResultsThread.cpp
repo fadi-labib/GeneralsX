@@ -275,7 +275,7 @@ void GameResultsThreadClass::Thread_Function()
 	}
 
 	WSACleanup();
-#if defined(_UNIX) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__)  // glibc thread-cancel unwind; libc++ has none
+#if defined(_UNIX) && !defined(__APPLE__)
 	} catch ( abi::__forced_unwind& ) {
 		throw;
 #endif

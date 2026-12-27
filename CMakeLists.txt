@@ -41,7 +41,7 @@ project(genzh LANGUAGES C CXX)
 # Linux port: Make CompatLib headers globally accessible so Core libraries (WWLib, WWMath, etc.)
 # can access platform compatibility types when building for non-Windows platforms
 if(UNIX)
-    include_directories(${CMAKE_SOURCE_DIR}/Generals/Code/CompatLib/Include)
+    include_directories(${CMAKE_SOURCE_DIR}/Core/GeneralsX/CompatLib/Include)
 endif()
 
 # Compiler cache (ccache) – must be included before compilers.cmake so the
@@ -56,9 +56,22 @@ include(cmake/debug_strip.cmake)
 
 include(FetchContent)
 
-# GeneralsX @feature Configure WebAssembly and WebGPU before backend selection.
-if(SAGE_USE_WEBGPU)
+# GeneralsX @build Mr. Meeseeks 08/12/2026 Normalize graphics driver options early.
+include(cmake/graphics-options.cmake)
+
+# GeneralsX @feature Configure WebAssembly, WebGPU, and WebGL2 before backend selection.
+if(SAGE_GFX_DX8WASM)
+    include(cmake/dx8wasm.cmake)
+elseif(EMSCRIPTEN)
+    include(cmake/emscripten.cmake)
+endif()
+
+if(SAGE_GFX_WEBGPU)
     include(cmake/webgpu.cmake)
+endif()
+
+if(SAGE_GFX_WEBGL2)
+    include(cmake/webgl.cmake)
 endif()
 
 # MinGW-w64 specific configuration
@@ -66,28 +79,15 @@ if(MINGW)
     include(cmake/mingw.cmake)
 endif()
 
-# Always include DX8 headers (needed for both Windows and Linux builds)
-# On Windows: min-dx8-sdk headers
-# On Linux: DXVK headers (for D3D8→Vulkan translation)
-include(cmake/dx8.cmake)
-
-# GeneralsX @build dx8wasm - Emscripten enablement (guarded, no-op off-wasm)
-include(cmake/emscripten.cmake)
+# Always include Direct3D 8 API headers (decoupled from DXVK runtime)
+include(cmake/d3d8-headers.cmake)
+include(cmake/dxvk.cmake)
 
 # GeneralsX @build BenderAI 10/02/2026
-# Linux/macOS port: Make DXVK headers accessible globally so Core libraries
+# Linux/macOS port: Make D3D8/Wine compatibility headers accessible globally so Core libraries
 # (Debug, WWLib, WWMath, etc.) can access platform compatibility and Windows base types
-if(UNIX)
-    if(APPLE)
-        include_directories(
-            ${dxvk_SOURCE_DIR}/include/native
-            ${dxvk_SOURCE_DIR}/include/native/windows
-            ${dxvk_SOURCE_DIR}/include/native/directx
-            ${dxvk_SOURCE_DIR}/include/vulkan
-        )
-    else()
-        include_directories(${dxvk_SOURCE_DIR}/include/dxvk)
-    endif()
+if(UNIX AND SAGE_D3D8_HEADER_INCLUDE_DIRS)
+    include_directories(${SAGE_D3D8_HEADER_INCLUDE_DIRS})
 endif()
 
 # SDL3 windowing/input for Linux builds (Phase 1)
@@ -103,6 +103,7 @@ else()
 endif()
 
 include(cmake/config.cmake)
+include(cmake/fileinfo.cmake)
 include(cmake/icu.cmake)
 include(cmake/gamespy.cmake)
 if (IS_VS6_BUILD)
@@ -146,12 +147,9 @@ add_subdirectory(resources)
 
 add_subdirectory(Core)
 
-# GeneralsX @bugfix GitHubCopilot 14/04/2026 CompatLib must be configured on UNIX (and Win64) even when
-# only Generals (not ZH) is built. On UNIX it sets up d3d8lib INTERFACE includes for DXVK headers;
-# on Win64 it builds static d3dx8 and strips x86 libs from d3d8lib. When ZH is built,
-# GeneralsMD/Code/CMakeLists.txt already includes CompatLib via add_subdirectory.
-if((UNIX OR (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)) AND NOT RTS_BUILD_ZEROHOUR)
-    add_subdirectory(GeneralsMD/Code/CompatLib)
+# GeneralsX @refactor Mr. Meeseeks 21/12/2026 Unified CompatLib (sets up corei_gx_compatlib_headers, d3dx8, d3d8lib, and CompatLib)
+if(UNIX OR (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8))
+    add_subdirectory(Core/GeneralsX/CompatLib)
 endif()
 
 # SagePatch (casual QoL extras: screenshot, cursor lock, brightness, etc.)
@@ -183,11 +181,14 @@ if(RTS_BUILD_ZEROHOUR)
     if(TARGET sage_patch)
         add_dependencies(z_generals sage_patch)
     endif()
+    if(TARGET dxvk_d3d8_install)
+        add_dependencies(z_generals dxvk_d3d8_install)
+    endif()
     add_dependencies(z_generals generalsx_big)
     # GeneralsX @build dx8wasm - the browser has no install directory to stage generalsx.big into,
     # so embed it in the virtual filesystem root, where the archive scan finds it. Without it the
     # main menu runs without the GeneralsX layout and its panel never reveals at boot.
-    if(EMSCRIPTEN)
+    if(SAGE_GFX_DX8WASM)
         target_link_options(z_generals PRIVATE "SHELL:--embed-file ${GENERALSX_BIG_OUTPUT}@/generalsx.big")
         set_property(TARGET z_generals APPEND PROPERTY LINK_DEPENDS "${GENERALSX_BIG_OUTPUT}")
     endif()
@@ -198,7 +199,15 @@ if(RTS_BUILD_GENERALS)
     if(TARGET sage_patch)
         add_dependencies(g_generals sage_patch)
     endif()
+    if(TARGET dxvk_d3d8_install)
+        add_dependencies(g_generals dxvk_d3d8_install)
+    endif()
     add_dependencies(g_generals generalsx_big)
+endif()
+
+option(RTS_BUILD_MAPEDITOR "Build the Qt 6 WorldBuilder / MapEditor" OFF)
+if(RTS_BUILD_MAPEDITOR)
+    add_subdirectory(Core/Tools/MapEditor)
 endif()
 
 if(RTS_BUILD_OPTION_TESTS)

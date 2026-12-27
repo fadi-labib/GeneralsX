@@ -72,6 +72,7 @@
 #endif
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/ChallengeGenerals.h"
+#include "GeneralsX/AI/AIStrategyRegistry.h"
 
 #if defined(SAGE_USE_GAMESPY)
 #include "GameNetwork/GameSpy/PeerDefs.h"
@@ -88,9 +89,9 @@
 
 // GeneralsX @feature BenderAI 21/04/2026 In-game update checker for tagged release builds
 #ifdef SAGE_UPDATE_CHECK
-#include "Common/UpdateChecker.h"
+#include "GeneralsX/Services/UpdateChecker.h"
 #include "GameClient/GadgetPushButton.h"
-#include <SDL3/SDL.h>
+#include "Platform/PlatformOS.h"
 #endif
 
 // GeneralsX @feature GeneralsOnline NGMP browser-based login
@@ -116,7 +117,7 @@ enum
 
 static Bool raiseMessageBoxes = TRUE;
 static Bool campaignSelected = FALSE;
-#if defined(RTS_DEBUG) || defined RTS_PROFILE_LEGACY
+#if defined(RTS_DEBUG)
 static NameKeyType campaignID = NAMEKEY_INVALID;
 static GameWindow *buttonCampaign = nullptr;
 #ifdef TEST_COMPRESSION
@@ -163,8 +164,6 @@ static NameKeyType buttonCreditsID = NAMEKEY_INVALID;
 static NameKeyType buttonEasyID = NAMEKEY_INVALID;
 static NameKeyType buttonMediumID = NAMEKEY_INVALID;
 static NameKeyType buttonHardID = NAMEKEY_INVALID;
-// GeneralsX @feature fbraz3 12/05/2026 Injected Maverick difficulty button for General's Challenge
-static NameKeyType buttonMaverickID = NAMEKEY_INVALID;
 static NameKeyType buttonDiffBackID = NAMEKEY_INVALID;
 
 
@@ -214,10 +213,17 @@ static GameWindow *buttonCredits = nullptr;
 static GameWindow *buttonEasy = nullptr;
 static GameWindow *buttonMedium = nullptr;
 static GameWindow *buttonHard = nullptr;
-// GeneralsX @feature fbraz3 12/05/2026 Injected Maverick difficulty button for General's Challenge
-static GameWindow *buttonMaverick = nullptr;
-static Bool s_maverickDiffExpanded = FALSE;
-static Int s_maverickDiffDeltaY = 0;
+// GeneralsX @refactor fbraz3 17/12/2026 Dynamically injected modular AI difficulty buttons for General's Challenge
+struct ChallengeAIButton
+{
+	GameWindow *window;
+	NameKeyType id;
+	GeneralsX::AI::AIStrategyType type;
+	AsciiString decoratedName;
+};
+static std::vector<ChallengeAIButton> s_challengeAIButtons;
+static Bool s_customAIDiffExpanded = FALSE;
+static Int s_customAIDiffDeltaY = 0;
 static GameWindow *buttonDiffBack = nullptr;
 static GameWindow *dropDownWindows[DROPDOWN_COUNT];
 
@@ -375,7 +381,32 @@ static void doGameStart()
 	isShuttingDown = TRUE;
 }
 
-static void setDifficultyMenuMaverickVisible( Bool show );
+static void setDifficultyMenuCustomAIVisible( Bool show );
+
+static void destroyDifficultyMenuCustomAIButtons()
+{
+	setDifficultyMenuCustomAIVisible( FALSE );
+	for( size_t i = 0; i < s_challengeAIButtons.size(); ++i )
+	{
+		if( s_challengeAIButtons[i].window )
+			TheWindowManager->winDestroy( s_challengeAIButtons[i].window );
+	}
+	s_challengeAIButtons.clear();
+	s_customAIDiffExpanded = FALSE;
+	s_customAIDiffDeltaY = 0;
+}
+
+static const ChallengeAIButton *findChallengeAIButtonByID( Int id )
+{
+	if( id == NAMEKEY_INVALID )
+		return nullptr;
+	for( size_t i = 0; i < s_challengeAIButtons.size(); ++i )
+	{
+		if( (Int)s_challengeAIButtons[i].id == id )
+			return &s_challengeAIButtons[i];
+	}
+	return nullptr;
+}
 
 static void shutdownComplete( WindowLayout *layout )
 {
@@ -385,15 +416,8 @@ static void shutdownComplete( WindowLayout *layout )
 		TheWindowManager->winDestroy(fallbackCreditLabel);
 		fallbackCreditLabel = nullptr;
 	}
-	// GeneralsX @bugfix fbraz3 12/05/2026 Collapse difficulty panel geometry before destroying buttonMaverick so reused layouts do not accumulate offsets
-	setDifficultyMenuMaverickVisible(FALSE);
-	if (buttonMaverick)
-	{
-		TheWindowManager->winDestroy(buttonMaverick);
-		buttonMaverick = nullptr;
-	}
-	s_maverickDiffExpanded = FALSE;
-	s_maverickDiffDeltaY = 0;
+	// GeneralsX @bugfix fbraz3 12/05/2026 Collapse difficulty panel geometry before destroying injected AI buttons so reused layouts do not accumulate offsets
+	destroyDifficultyMenuCustomAIButtons();
 
 	// hide the layout
 	layout->hide( TRUE );
@@ -488,7 +512,7 @@ static void initLabelVersion()
 	GameWindow *labelVersion = TheWindowManager->winGetWindowFromId( nullptr, versionID );
 	UnicodeString creditText;
 #ifdef __EMSCRIPTEN__
-	creditText.translate(GX_WEB_CREDIT);   // GeneralsX @build dx8wasm - set per deployment in cmake/emscripten.cmake
+	creditText.translate(GX_WEB_CREDIT);   // GeneralsX @build dx8wasm - set per deployment in cmake/dx8wasm.cmake
 #else
 	if (TheVersion) {
 		creditText = TheVersion->getUnicodeProjectWatermark();
@@ -609,15 +633,15 @@ static GameWindow *createGeneralsXMainMenuButton( GameWindow *buttonCredits, Gam
 	return btnGX;
 }
 
-// GeneralsX @feature fbraz3 12/05/2026 Inject Maverick difficulty button into MainMenu difficulty panel for General's Challenge
-static GameWindow *createMaverickDifficultyButton( GameWindow *btnMedium, GameWindow *btnHard, GameWindow *btnBack, NameKeyType maverickID )
+// GeneralsX @refactor fbraz3 17/12/2026 Dynamically inject challenge-enabled AI difficulty buttons into MainMenu difficulty panel
+static void createChallengeDifficultyButtons( GameWindow *btnMedium, GameWindow *btnHard, GameWindow *btnBack )
 {
-	if (!btnMedium || !btnHard || !btnBack || !TheWindowManager)
-		return nullptr;
+	if (!btnMedium || !btnHard || !btnBack || !TheWindowManager || !TheNameKeyGenerator)
+		return;
 
 	GameWindow *diffParent = btnHard->winGetParent();
 	if (!diffParent)
-		return nullptr;
+		return;
 
 	ICoord2D medPos, hardPos, hardSize, backPos;
 	btnMedium->winGetPosition( &medPos.x, &medPos.y );
@@ -630,102 +654,136 @@ static GameWindow *createMaverickDifficultyButton( GameWindow *btnMedium, GameWi
 		deltaY = backPos.y - hardPos.y;
 	if (deltaY <= 0)
 		deltaY = hardSize.y + 4;
-	s_maverickDiffDeltaY = deltaY;
+	s_customAIDiffDeltaY = deltaY;
 
-	WinInstanceData instData;
-	instData.init();
-	if (WinInstanceData *hardInst = btnHard->winGetInstanceData())
+	Int count = 0;
+	const GeneralsX::AI::AIStrategyDescriptor *const *strategies = GeneralsX::AI::getRegisteredAIStrategies( count );
+	Int slotIndex = 0;
+	for (Int i = 0; i < count; ++i)
 	{
-		instData = *hardInst;
-		instData.m_text = nullptr;
-		instData.m_tooltip = nullptr;
-		instData.m_videoBuffer = nullptr;
-	}
-	instData.m_id = maverickID;
-	instData.m_decoratedNameString = "MainMenu.wnd:ButtonMaverick";
-	instData.m_textLabelString.clear();
-	instData.m_tooltipString.clear();
+		const GeneralsX::AI::AIStrategyDescriptor *desc = strategies[i];
+		if (!desc || !desc->challengeEnabled || !desc->challengeLabel)
+			continue;
 
-	GameWindow *btnMaverick = TheWindowManager->gogoGadgetPushButton(
-		diffParent,
-		btnHard->winGetStatus(),
-		hardPos.x, hardPos.y + deltaY,
-		hardSize.x, hardSize.y,
-		&instData,
-		nullptr,
-		FALSE );
+		AsciiString decoratedName;
+		decoratedName.format("MainMenu.wnd:ButtonAI_%s", desc->id ? desc->id : "custom");
+		NameKeyType btnID = TheNameKeyGenerator->nameToKey( decoratedName.str() );
+		if (GameWindow *existing = TheWindowManager->winGetWindowFromId( parentMainMenu, btnID ))
+			TheWindowManager->winDestroy( existing );
 
-	if (btnMaverick)
-	{
-		if (btnHard->winGetFont())
-			btnMaverick->winSetFont( btnHard->winGetFont() );
-		GadgetButtonSetText( btnMaverick, UnicodeString(L"Maverick") );
-		btnMaverick->winHide( TRUE );
-
-		if (TheTransitionHandler)
+		WinInstanceData instData;
+		instData.init();
+		if (WinInstanceData *hardInst = btnHard->winGetInstanceData())
 		{
-			TheTransitionHandler->addWindowToGroup("MainMenuDifficultyMenuTraining", "MainMenu.wnd:ButtonMaverick", BUTTON_TRANSITION_FLASH, 4);
-			TheTransitionHandler->addWindowToGroup("MainMenuDifficultyMenuTrainingBack", "MainMenu.wnd:ButtonMaverick", TRANSITION_FLASH, 0);
-			TheTransitionHandler->addWindowToGroup("MainMenuDifficultyMenuBack", "MainMenu.wnd:ButtonMaverick", TRANSITION_FLASH, 0);
+			instData = *hardInst;
+			instData.m_text = nullptr;
+			instData.m_tooltip = nullptr;
+			instData.m_videoBuffer = nullptr;
+		}
+		instData.m_id = btnID;
+		instData.m_decoratedNameString = decoratedName;
+		instData.m_textLabelString.clear();
+		instData.m_tooltipString.clear();
+
+		const Int btnY = hardPos.y + deltaY * (slotIndex + 1);
+		GameWindow *btn = TheWindowManager->gogoGadgetPushButton(
+			diffParent,
+			btnHard->winGetStatus(),
+			hardPos.x, btnY,
+			hardSize.x, hardSize.y,
+			&instData,
+			nullptr,
+			FALSE );
+
+		if (btn)
+		{
+			if (btnHard->winGetFont())
+				btn->winSetFont( btnHard->winGetFont() );
+			GadgetButtonSetText( btn, UnicodeString( desc->challengeLabel ) );
+			btn->winHide( TRUE );
+
+			if (TheTransitionHandler)
+			{
+				TheTransitionHandler->addWindowToGroup("MainMenuDifficultyMenuTraining", decoratedName.str(), BUTTON_TRANSITION_FLASH, 4 + slotIndex);
+				TheTransitionHandler->addWindowToGroup("MainMenuDifficultyMenuTrainingBack", decoratedName.str(), TRANSITION_FLASH, 0);
+				TheTransitionHandler->addWindowToGroup("MainMenuDifficultyMenuBack", decoratedName.str(), TRANSITION_FLASH, 0);
+			}
+
+			ChallengeAIButton entry;
+			entry.window = btn;
+			entry.id = btnID;
+			entry.type = desc->type;
+			entry.decoratedName = decoratedName;
+			s_challengeAIButtons.push_back( entry );
+			++slotIndex;
 		}
 	}
-
-	return btnMaverick;
 }
 
-static void setDifficultyMenuMaverickVisible( Bool show )
+static void setDifficultyMenuCustomAIVisible( Bool show )
 {
-	if (!buttonMaverick || !buttonHard || !buttonDiffBack || s_maverickDiffDeltaY <= 0)
+	if (s_challengeAIButtons.empty() || !buttonHard || !buttonDiffBack || s_customAIDiffDeltaY <= 0)
 		return;
 
 	GameWindow *diffParent = buttonHard->winGetParent();
 	GameWindow *mapBorder = diffParent ? diffParent->winGetParent() : nullptr;
+	const Int totalOffset = s_customAIDiffDeltaY * (Int)s_challengeAIButtons.size();
 
-	if (show && !s_maverickDiffExpanded)
+	if (show && !s_customAIDiffExpanded)
 	{
 		if (mapBorder)
 		{
 			ICoord2D mapSize;
 			mapBorder->winGetSize( &mapSize.x, &mapSize.y );
-			mapBorder->winSetSize( mapSize.x, mapSize.y + s_maverickDiffDeltaY );
+			mapBorder->winSetSize( mapSize.x, mapSize.y + totalOffset );
 		}
 		if (diffParent)
 		{
 			ICoord2D parentSize;
 			diffParent->winGetSize( &parentSize.x, &parentSize.y );
-			diffParent->winSetSize( parentSize.x, parentSize.y + s_maverickDiffDeltaY );
+			diffParent->winSetSize( parentSize.x, parentSize.y + totalOffset );
 		}
 
 		ICoord2D hardPos, backPos;
 		buttonHard->winGetPosition( &hardPos.x, &hardPos.y );
 		buttonDiffBack->winGetPosition( &backPos.x, &backPos.y );
-		buttonDiffBack->winSetPosition( backPos.x, backPos.y + s_maverickDiffDeltaY );
-		buttonMaverick->winSetPosition( hardPos.x, hardPos.y + s_maverickDiffDeltaY );
-		s_maverickDiffExpanded = TRUE;
+		buttonDiffBack->winSetPosition( backPos.x, backPos.y + totalOffset );
+		for (size_t i = 0; i < s_challengeAIButtons.size(); ++i)
+		{
+			if (s_challengeAIButtons[i].window)
+				s_challengeAIButtons[i].window->winSetPosition( hardPos.x, hardPos.y + s_customAIDiffDeltaY * (Int)(i + 1) );
+		}
+		s_customAIDiffExpanded = TRUE;
 	}
-	else if (!show && s_maverickDiffExpanded)
+	else if (!show && s_customAIDiffExpanded)
 	{
 		if (mapBorder)
 		{
 			ICoord2D mapSize;
 			mapBorder->winGetSize( &mapSize.x, &mapSize.y );
-			mapBorder->winSetSize( mapSize.x, mapSize.y - s_maverickDiffDeltaY );
+			mapBorder->winSetSize( mapSize.x, mapSize.y - totalOffset );
 		}
 		if (diffParent)
 		{
 			ICoord2D parentSize;
 			diffParent->winGetSize( &parentSize.x, &parentSize.y );
-			diffParent->winSetSize( parentSize.x, parentSize.y - s_maverickDiffDeltaY );
+			diffParent->winSetSize( parentSize.x, parentSize.y - totalOffset );
 		}
 
 		ICoord2D backPos;
 		buttonDiffBack->winGetPosition( &backPos.x, &backPos.y );
-		buttonDiffBack->winSetPosition( backPos.x, backPos.y - s_maverickDiffDeltaY );
-		s_maverickDiffExpanded = FALSE;
+		buttonDiffBack->winSetPosition( backPos.x, backPos.y - totalOffset );
+		s_customAIDiffExpanded = FALSE;
 	}
 
 	if (!show)
-		buttonMaverick->winHide( TRUE );
+	{
+		for (size_t i = 0; i < s_challengeAIButtons.size(); ++i)
+		{
+			if (s_challengeAIButtons[i].window)
+				s_challengeAIButtons[i].window->winHide( TRUE );
+		}
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -786,7 +844,6 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	buttonEasyID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonEasy" );
 	buttonMediumID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonMedium" );
 	buttonHardID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonHard" );
-	buttonMaverickID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonMaverick" );
 	buttonDiffBackID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonDiffBack" );
 
 	// get pointers to the window buttons
@@ -807,7 +864,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	buttonExit = TheWindowManager->winGetWindowFromId( parentMainMenu, exitID );
 // GeneralsX @build dx8wasm - the dx8wasm web build keeps Exit: it reloads the tab (see the
 // buttonExit handler); only upstream's WebGPU port hides it.
-#if defined(__EMSCRIPTEN__) && defined(SAGE_USE_WEBGPU)
+#if defined(__EMSCRIPTEN__) && !defined(SAGE_GFX_DX8WASM)
 	if (buttonExit)
 		buttonExit->winHide(TRUE);
 #endif
@@ -840,13 +897,8 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	buttonMedium = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonMediumID );
 	buttonHard = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonHardID );
 	buttonDiffBack = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonDiffBackID );
-	s_maverickDiffExpanded = FALSE;
-	s_maverickDiffDeltaY = 0;
-	buttonMaverick = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonMaverickID );
-	if (!buttonMaverick)
-	{
-		buttonMaverick = createMaverickDifficultyButton( buttonMedium, buttonHard, buttonDiffBack, buttonMaverickID );
-	}
+	destroyDifficultyMenuCustomAIButtons();
+	createChallengeDifficultyButtons( buttonMedium, buttonHard, buttonDiffBack );
 
 	getUpdate = TheWindowManager->winGetWindowFromId( parentMainMenu, getUpdateID );
 //	buttonTRAINING = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonTRAININGID );
@@ -904,7 +956,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 
 	showSelectiveButtons(SHOW_NONE);
 	// Set up the version number
-#if defined(RTS_DEBUG) || defined RTS_PROFILE_LEGACY
+#if defined(RTS_DEBUG)
 	WinInstanceData instData;
 #ifdef TEST_COMPRESSION
 	instData.init();
@@ -1036,15 +1088,8 @@ void MainMenuShutdown( WindowLayout *layout, void *userData )
 		TheWindowManager->winDestroy(fallbackCreditLabel);
 		fallbackCreditLabel = nullptr;
 	}
-	// GeneralsX @bugfix fbraz3 12/05/2026 Collapse difficulty panel geometry before destroying buttonMaverick so reused layouts do not accumulate offsets
-	setDifficultyMenuMaverickVisible(FALSE);
-	if (buttonMaverick)
-	{
-		TheWindowManager->winDestroy(buttonMaverick);
-		buttonMaverick = nullptr;
-	}
-	s_maverickDiffExpanded = FALSE;
-	s_maverickDiffDeltaY = 0;
+	// GeneralsX @bugfix fbraz3 12/05/2026 Collapse difficulty panel geometry before destroying injected AI buttons so reused layouts do not accumulate offsets
+	destroyDifficultyMenuCustomAIButtons();
 
 #ifdef SAGE_UPDATE_CHECK
 	// GeneralsX @bugfix BenderAI 21/04/2026 Destroy the update notification button on
@@ -1883,7 +1928,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 
 			if(buttonPushed)
 				break;
-#if defined(RTS_DEBUG) || defined RTS_PROFILE_LEGACY
+#if defined(RTS_DEBUG)
 			if( control == buttonCampaign )
 			{
 				buttonPushed = TRUE;
@@ -1901,7 +1946,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 
 			// don't allow mouse click slop that occurs during transitions to unset this flag
 			if (TheTransitionHandler->isFinished() &&
-				controlID != buttonEasyID && controlID != buttonMediumID && controlID != buttonHardID && controlID != buttonMaverickID)
+				controlID != buttonEasyID && controlID != buttonMediumID && controlID != buttonHardID && !findChallengeAIButtonByID(controlID))
 			{
 				// this toggle must only be reset if one of these buttons have not been pressed
 				// ...the difficulty selection behavior must have a chance to act upon this toggle
@@ -2186,7 +2231,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			{
 #ifdef SAGE_UPDATE_CHECK
 				// GeneralsX @feature BenderAI 21/04/2026 Open GitHub releases page instead of legacy GameSpy patch download
-				SDL_OpenURL("https://github.com/fbraz3/GeneralsX/releases");
+				GeneralsX::Platform::openBrowserURL("https://github.com/fbraz3/GeneralsX/releases");
 #elif defined(SAGE_USE_GAMESPY)
 				StartDownloadingPatches();
 #endif
@@ -2195,7 +2240,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			else if( updateNotifyButton != nullptr && control == updateNotifyButton )
 			{
 				// GeneralsX @feature BenderAI 21/04/2026 Dynamic update button click -> open releases page
-				SDL_OpenURL("https://github.com/fbraz3/GeneralsX/releases");
+				GeneralsX::Platform::openBrowserURL("https://github.com/fbraz3/GeneralsX/releases");
 			}
 #endif
 			else if( controlID == exitID )
@@ -2220,7 +2265,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 					break;
 
 				// set up for the difficulty select into challenge menu
-				setDifficultyMenuMaverickVisible(TRUE);
+				setDifficultyMenuCustomAIVisible(TRUE);
 				TheTransitionHandler->setGroup("MainMenuFactionTraining");
 				GameWindow *win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionTraining"));
 				if(win)
@@ -2257,7 +2302,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			{
 				if(campaignSelected || dontAllowTransitions)
 					break;
-				setDifficultyMenuMaverickVisible(FALSE);
+				setDifficultyMenuCustomAIVisible(FALSE);
 				TheCampaignManager->setCampaign( "USA" );
 #ifdef _CAMPEA_DEMO
 				TheCampaignManager->setCampaign( "MD_USA_1_DEMO" );
@@ -2286,7 +2331,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			{
 				if(campaignSelected || dontAllowTransitions)
 					break;
-				setDifficultyMenuMaverickVisible(FALSE);
+				setDifficultyMenuCustomAIVisible(FALSE);
 				TheCampaignManager->setCampaign( "GLA" );
 #ifdef _CAMPEA_DEMO
 				TheCampaignManager->setCampaign( "MD_USA_2_DEMO" );
@@ -2315,7 +2360,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			{
 				if(campaignSelected || dontAllowTransitions)
 					break;
-				setDifficultyMenuMaverickVisible(FALSE);
+				setDifficultyMenuCustomAIVisible(FALSE);
 				TheCampaignManager->setCampaign( "China" );
 #ifdef _CAMPEA_DEMO
 				TheCampaignManager->setCampaign( "MD_GLA_3_DEMO" );
@@ -2346,7 +2391,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 					break;
 
 				if (TheChallengeGenerals)
-					TheChallengeGenerals->setMaverickMode(FALSE);
+					TheChallengeGenerals->setAIStrategyType(GeneralsX::AI::AIStrategyType::Retail);
 				prepareCampaignGame(DIFFICULTY_EASY);
 			}
 			else if(controlID == buttonMediumID)
@@ -2355,7 +2400,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 					break;
 
 				if (TheChallengeGenerals)
-					TheChallengeGenerals->setMaverickMode(FALSE);
+					TheChallengeGenerals->setAIStrategyType(GeneralsX::AI::AIStrategyType::Retail);
 				prepareCampaignGame(DIFFICULTY_NORMAL);
 			}
 			else if(controlID == buttonHardID)
@@ -2364,16 +2409,16 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 					break;
 
 				if (TheChallengeGenerals)
-					TheChallengeGenerals->setMaverickMode(FALSE);
+					TheChallengeGenerals->setAIStrategyType(GeneralsX::AI::AIStrategyType::Retail);
 				prepareCampaignGame(DIFFICULTY_HARD);
 			}
-			else if(controlID == buttonMaverickID)
+			else if(const ChallengeAIButton *aiBtn = findChallengeAIButtonByID(controlID))
 			{
 				if(dontAllowTransitions)
 					break;
 
 				if (TheChallengeGenerals)
-					TheChallengeGenerals->setMaverickMode(TRUE);
+					TheChallengeGenerals->setAIStrategyType(aiBtn->type);
 				prepareCampaignGame(DIFFICULTY_HARD);
 			}
 			else if(controlID == buttonDiffBackID)

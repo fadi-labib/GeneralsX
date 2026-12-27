@@ -86,6 +86,8 @@
 #include "GameClient/ClientInstance.h"
 #include "GameClient/FXList.h"
 #include "GameClient/GameClient.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
+#include "Lib/Profile.h"
 #include "GameClient/Keyboard.h"
 #include "GameClient/Shell.h"
 #include "GameClient/GameText.h"
@@ -108,6 +110,8 @@
 
 
 #include "Common/version.h"
+
+#include <Utility/algorithm_adapter.h>
 
 
 //-------------------------------------------------------------------------------------------------
@@ -249,6 +253,7 @@ GameEngine::GameEngine()
 {
 	// initialize to non garbage values
 	m_logicTimeAccumulator = 0.0f;
+	m_exitCode = 0;
 	m_quitting = FALSE;
 	m_isActive = FALSE;
 }
@@ -839,7 +844,7 @@ Int GameEngine::getPendingOfflineLogicFrames(MAYBE_UNUSED UnsignedInt logicTimeQ
 		// TheSuperHackers @tweak xezon 06/08/2025
 		// The logic time step is now decoupled from the render update.
 		const Real targetFrameTime = 1.0f / logicTimeScaleFps;
-		m_logicTimeAccumulator += min(TheFramePacer->getUpdateTime(), targetFrameTime);
+		m_logicTimeAccumulator += std::min(targetFrameTime, TheFramePacer->getUpdateTime());
 
 		if (m_logicTimeAccumulator >= targetFrameTime)
 		{
@@ -869,8 +874,14 @@ void GameEngine::update()
 
 			/// @todo Move audio init, update, etc, into GameClient update
 
-			TheAudio->UPDATE();
-			TheGameClient->UPDATE();
+			{
+				GeneralsX::Diagnostics::PerfStats::ScopedTimer timer(GeneralsX::Diagnostics::PerfStats::addAudioUs);
+				TheAudio->UPDATE();
+			}
+			{
+				GeneralsX::Diagnostics::PerfStats::ScopedTimer timer(GeneralsX::Diagnostics::PerfStats::addClientUs);
+				TheGameClient->UPDATE();
+			}
 			TheMessageStream->propagateMessages();
 
 			if (TheNetwork != nullptr)
@@ -883,28 +894,31 @@ void GameEngine::update()
 		// GeneralsX @feature Codex 26/11/2026 Service each offline tick due between renders; lockstep grants one at a time.
 		const Int pendingFrames = getPendingLogicFrames(FramePacer::IgnoreFrozenTime);
 		const GameMode mode = TheGameLogic->getGameMode();
-		for (Int i = 0; i < pendingFrames; ++i)
 		{
-			if (i > 0)
+			GeneralsX::Diagnostics::PerfStats::ScopedTimer timer(GeneralsX::Diagnostics::PerfStats::addLogicUs);
+			for (Int i = 0; i < pendingFrames; ++i)
 			{
-				if (TheGameLogic->hasUpdated())
-					TheParticleSystemManager->UPDATE();
-				TheMessageStream->propagateMessages();
-				TheGameLogic->preUpdate();
-				TheFramePacer->setTimeFrozen(isTimeFrozen());
-				TheFramePacer->setGameHalted(isGameHalted());
-				if (TheFramePacer->isGameHalted())
+				if (i > 0)
+				{
+					if (TheGameLogic->hasUpdated())
+						TheParticleSystemManager->UPDATE();
+					TheMessageStream->propagateMessages();
+					TheGameLogic->preUpdate();
+					TheFramePacer->setTimeFrozen(isTimeFrozen());
+					TheFramePacer->setGameHalted(isGameHalted());
+					if (TheFramePacer->isGameHalted())
+						break;
+				}
+				TheGameLogic->UPDATE();
+
+				if (!TheFramePacer->isTimeFrozen())
+				{
+					TheGameClient->step();
+				}
+				if (i + 1 < pendingFrames && (m_quitting || TheNetwork || TheGameLogic->getGameMode() != mode ||
+					(!TheGameLogic->hasUpdated() && !TheFramePacer->isTimeFrozen())))
 					break;
 			}
-			TheGameLogic->UPDATE();
-
-			if (!TheFramePacer->isTimeFrozen())
-			{
-				TheGameClient->step();
-			}
-			if (i + 1 < pendingFrames && (m_quitting || TheNetwork || TheGameLogic->getGameMode() != mode ||
-				(!TheGameLogic->hasUpdated() && !TheFramePacer->isTimeFrozen())))
-				break;
 		}
 	}
 }
@@ -925,6 +939,9 @@ void GameEngine::execute()
 	// pretty basic for now
 	while( !m_quitting )
 	{
+		PROFILER_SECTION_NAME("GameEngine::executeFrame");
+		const bool perfEnabled = GeneralsX::Diagnostics::PerfStats::isEnabled();
+		const auto perfFrameStart = perfEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 
 		//if (TheGlobalData->m_vTune)
 		{
@@ -987,6 +1004,12 @@ void GameEngine::execute()
 			}
 
 			TheFramePacer->update();
+
+			if (perfEnabled)
+			{
+				const auto perfUs = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - perfFrameStart).count();
+				GeneralsX::Diagnostics::PerfStats::endFrame(perfUs > 0 ? static_cast<uint64_t>(perfUs) : 0u);
+			}
 
 			// GeneralsX @bugfix MrMeeseeks 17/06/2026 Remove double-present call to fix uncapped FPS and game running too fast (matches Zero Hour / GeneralsMD)
 			// NOTE: TheDisplay->draw() is called via TheGameClient->UPDATE() above.

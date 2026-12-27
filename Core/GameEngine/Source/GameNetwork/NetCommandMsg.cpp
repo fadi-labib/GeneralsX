@@ -26,11 +26,14 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "GameNetwork/NetCommandMsg.h"
+#include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/NetPacketStructs.h"
 #include "GameNetwork/GameMessageParser.h"
 #include "Common/GameState.h"
 #include "Common/PlayerList.h"
 #include "Common/Player.h"
+
+#include <Utility/algorithm_adapter.h>
 
 /**
  * Base constructor
@@ -473,8 +476,9 @@ NetCommandMsg::Select NetRunAheadMetricsCommandMsg::getSmallNetPacketSelect() co
 //-------------------------
 // GeneralsX @feature Captain97r 26/11/2026 Initialize lockstep timing in ticks at the compiled simulation rate.
 NetRunAheadCommandMsg::NetRunAheadCommandMsg() {
-	m_runAhead = clamp<Int>(MIN_RUNAHEAD, logicFramesFromBaseFrames(20), MAX_FRAMES_AHEAD / 2);
-	m_frameRate = LOGICFRAMES_PER_SECOND;
+	// GeneralsX @feature Captain97r 12/12/2026 Initialize both fields from the same negotiated room clock.
+	m_frameRate = getNetworkSimulationRate();
+	m_runAhead = std::clamp(20 * (m_frameRate / BaseFps), MIN_RUNAHEAD, MAX_FRAMES_AHEAD / 2);
 	m_commandType = NETCOMMANDTYPE_RUNAHEAD;
 }
 

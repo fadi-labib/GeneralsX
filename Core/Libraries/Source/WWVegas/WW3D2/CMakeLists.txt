@@ -256,12 +256,6 @@ target_include_directories(corei_ww3d2 INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
-if(SAGE_USE_WEBGPU)
-    target_include_directories(corei_ww3d2 INTERFACE
-        "${CMAKE_SOURCE_DIR}/Core/GameEngineDevice/Include"
-    )
-endif()
-
 if (MSVC AND NOT IS_VS6_BUILD)
     target_link_libraries(corei_ww3d2 INTERFACE
         comsuppw
@@ -270,7 +264,7 @@ endif()
 
 # GeneralsX @build fbraz 11/02/2026 BenderAI - FreeType2 for Unix text rendering (Linux + macOS Phase 5)
 # GeneralsX @build dx8wasm - on Emscripten, freetype comes from -sUSE_FREETYPE
-# (port flags in cmake/emscripten.cmake); fontconfig/iconv are link stubs.
+# (port flags in cmake/dx8wasm.cmake); fontconfig/iconv are link stubs.
 if(UNIX AND NOT EMSCRIPTEN)
     find_package(Freetype REQUIRED)
 endif()
@@ -287,8 +281,9 @@ target_link_libraries(corei_ww3d2 INTERFACE
     core_wwlib
     core_wwmath
     corei_platform
+    corei_graphics_driver_public
     # GeneralsX @build dx8wasm - Emscripten gets FreeType from the -sUSE_FREETYPE port flags
-    # (cmake/emscripten.cmake); there is no Freetype::Freetype target there unless upstream's
+    # (cmake/dx8wasm.cmake); there is no Freetype::Freetype target there unless upstream's
     # WebGPU port found one.
     $<$<PLATFORM_ID:Linux,Darwin>:Freetype::Freetype>
     $<$<AND:$<PLATFORM_ID:Emscripten>,$<TARGET_EXISTS:Freetype::Freetype>>:Freetype::Freetype>

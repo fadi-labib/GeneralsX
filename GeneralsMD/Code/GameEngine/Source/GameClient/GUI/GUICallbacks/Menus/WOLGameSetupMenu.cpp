@@ -63,9 +63,11 @@
 #include "GameNetwork/GameSpy/PersistentStorageThread.h"
 #include "GameNetwork/GameSpyOverlay.h"
 #include "GameNetwork/NAT.h"
+#include "GeneralsX/AI/AIStrategyRegistry.h"
 #include "GameNetwork/GUIUtil.h"
 #include "GameNetwork/GameSpy/GSConfig.h"
 #include "GameNetwork/GeneralsOnline/NGMP_interfaces.h"
+#include "GameNetwork/GeneralsOnline/NGMP_Helpers.h"
 
 void WOLDisplaySlotList();
 
@@ -1523,8 +1525,7 @@ void InitWOLGameGadgets()
 			GadgetComboBoxSetItemData(comboBoxPlayer[i], 3, (void *)SLOT_MED_AI);
 			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:HardAI"),GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
 			GadgetComboBoxSetItemData(comboBoxPlayer[i], 4, (void *)SLOT_BRUTAL_AI);
-			GadgetComboBoxAddEntry(comboBoxPlayer[i],UnicodeString(L"Maverick Army"),GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
-			GadgetComboBoxSetItemData(comboBoxPlayer[i], 5, (void *)SLOT_MAVERICK_AI);
+			GeneralsX::AI::populateAIStrategyComboBox(comboBoxPlayer[i], GameSpyColor[GSCOLOR_PLAYER_NORMAL], GeneralsX::AI::AIGameMode::Online);
 			GadgetComboBoxSetSelectedPos(comboBoxPlayer[i],0);
 		}
 		else
@@ -1997,7 +1998,6 @@ static void fillPlayerInfo(const PeerResponse *resp, PlayerInfo *info)
 	info->m_locale		= resp->locale.c_str();
 	info->m_rankPoints= resp->player.rankPoints;
 	info->m_side			= resp->player.side;
-	info->m_preorder	= resp->player.preorder;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2060,8 +2060,7 @@ void WOLGameSetupMenuUpdate( WindowLayout * layout, void *userData)
 							GadgetComboBoxSetItemData(comboBoxPlayer[i], 3, (void *)SLOT_MED_AI);
 							GadgetComboBoxAddEntry(comboBoxPlayer[i], TheGameText->fetch("GUI:HardAI"), GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
 							GadgetComboBoxSetItemData(comboBoxPlayer[i], 4, (void *)SLOT_BRUTAL_AI);
-							GadgetComboBoxAddEntry(comboBoxPlayer[i], UnicodeString(L"Maverick Army"), GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
-							GadgetComboBoxSetItemData(comboBoxPlayer[i], 5, (void *)SLOT_MAVERICK_AI);
+							GeneralsX::AI::populateAIStrategyComboBox(comboBoxPlayer[i], GameSpyColor[GSCOLOR_PLAYER_NORMAL], GeneralsX::AI::AIGameMode::Online);
 							GadgetComboBoxSetSelectedPos(comboBoxPlayer[i], 0);
 							comboBoxPlayer[i]->winEnable(TRUE);
 						} else if (TheNGMPGame) {
@@ -2093,8 +2092,8 @@ void WOLGameSetupMenuUpdate( WindowLayout * layout, void *userData)
 			return;
 		}
 		else if (ev.type == NGMPEvent::EVENT_CHAT_MESSAGE_RECEIVED) {
-			UnicodeString uMsg;
-			uMsg.translate(ev.payload.c_str());
+			// GeneralsX @bugfix khiziresmars 19/12/2026 Decode UTF-8 from Generals Online so non-ASCII text (e.g. Cyrillic) is not garbled.
+			UnicodeString uMsg = NGMP::UTF8ToUnicode(ev.payload);
 			GadgetListBoxAddEntryText(listboxGameSetupChat, uMsg, GameSpyColor[GSCOLOR_DEFAULT], -1, -1);
 		}
 		else if (ev.type == NGMPEvent::EVENT_GAME_START) {

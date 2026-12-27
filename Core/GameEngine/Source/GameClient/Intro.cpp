@@ -23,6 +23,9 @@
 
 #include "GameClient/Display.h"
 #include "GameClient/GameWindowManager.h"
+#include "GameClient/GlobalLanguage.h"
+#include "GameClient/Image.h"
+#include <Utility/algorithm_adapter.h>
 
 
 // GeneralsX @bugfix dx8wasm - which intro states may run, read from the CURRENT global flags.
@@ -129,3 +132,4 @@ void Intro::doAsyncWait(UnsignedInt milliseconds)
 {
 	m_waitUntilMs = timeGetTime() + milliseconds;
 }
+

@@ -231,7 +231,7 @@ void prodCb(Object* obj, void* ud)
     a->json.concat("{\"factory\":\""); jsonEscape(a->json, obj->getTemplate()->getName().str());
     a->json.concat("\",\"item\":\""); jsonEscape(a->json, item.str());
     AsciiString t; t.format("\",\"kind\":\"%s\",\"percent\":%d,\"remaining\":%d}",
-                            isUnit ? "unit" : "upgrade", min(100, (Int)e->getPercentComplete()), e->getProductionQuantityRemaining());
+                            isUnit ? "unit" : "upgrade", std::min(100, (Int)e->getPercentComplete()), e->getProductionQuantityRemaining());
     a->json.concat(t);
   }
 }
@@ -1634,10 +1634,10 @@ AsciiString ControlBridge::apply(const AsciiString& op, const char* req)
       for (TeamPrototype* proto : *p->getPlayerTeams()) {
         const TeamTemplateInfo* ti = proto ? proto->getTemplateInfo() : NULL;
         if (!ti) continue;
-        const Int cnt = min(ti->m_numUnitsInfo, (Int)TeamTemplateInfo::MAX_UNIT_TYPES);
+        const Int cnt = std::min(ti->m_numUnitsInfo, (Int)TeamTemplateInfo::MAX_UNIT_TYPES);
         Int role = 0, all = 0; Bool can = TRUE;
         for (Int u = 0; u < cnt; ++u) {
-          const Int n = max(1, ti->m_unitsInfo[u].maxUnits);
+          const Int n = std::max(1, ti->m_unitsInfo[u].maxUnits);
           all += n;
           if (unitTemplateMatchesRequest(ti->m_unitsInfo[u].unitThingName.str(), want)) role += n;
           const ThingTemplate* thing = TheThingFactory->findTemplate(ti->m_unitsInfo[u].unitThingName);

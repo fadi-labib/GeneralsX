@@ -19,7 +19,7 @@
 /*
 ** SDL3Main.cpp
 **
-** Entry point for Linux builds using SDL3 windowing and DXVK graphics.
+** Entry point for POSIX/Emscripten builds using SDL3 windowing and modular graphics drivers.
 **
 ** TheSuperHackers @feature CnC_Generals_Linux 07/02/2026
 ** Entry point replaces WinMain() for Linux builds.
@@ -29,21 +29,11 @@
 #ifndef _WIN32
 
 // SYSTEM INCLUDES
-#include <SDL3/SDL.h>
-#include <SDL3/SDL_vulkan.h>
 #include <cstdlib>
 #include <cctype>
 #include <cstring>
 #include <cstdio>
 #include <unistd.h>   // _exit()
-#include <glob.h>     // glob() for Vulkan ICD discovery
-#ifdef __EMSCRIPTEN__
-// W3DDisplay.cpp: the one clamp a viewport goes through to become a render resolution (band + floor).
-extern "C" void gx_clamp_render_resolution(int *width, int *height);
-#endif
-#ifdef __EMSCRIPTEN__
-#include <emscripten.h>
-#endif
 
 // USER INCLUDES (match WinMain.cpp pattern)
 #include "Lib/BaseType.h"
@@ -53,14 +43,14 @@ extern "C" void gx_clamp_render_resolution(int *width, int *height);
 #include "Common/GameEngine.h"
 #include "Common/GameMemory.h"
 #include "Common/Debug.h"
+#include "Common/OptionPreferences.h"
 #include "Common/version.h"  // GeneralsX @bugfix BenderAI 14/02/2026 Version class + TheVersion extern
-#include "SDL3GameEngine.h"
-#include "SDL3Device/SDL3SplashScreen.h"
-#include "AudioDriver/AudioDriver.h"
-
-// DXVK WSI
-#define DXVK_WSI_SDL3 1
-#include <wsi/native_wsi.h>
+#include "Platform/PlatformInput.h"
+#include "Platform/PlatformWindow.h"
+#include "GraphicsDriver/GraphicsDriver.h"
+#ifdef SAGE_GFX_DX8WASM
+extern "C" void gx_apply_browser_viewport(); // SDL3DX8WasmResolution.cpp
+#endif
 
 // CRITICAL SECTIONS (Linux needs these too)
 static CriticalSection critSec1;
@@ -81,11 +71,6 @@ char** __argv = nullptr; ///< global argument vector
 // On Linux, we cast SDL_Window* to HWND type for compatibility
 HWND ApplicationHWnd = nullptr;  ///< our application window handle
 
-// GLOBAL SDL3 WINDOW
-// GeneralsX @feature felipebraz 16/02/2026
-// SDL3 window created in main() before GameMain(), stored globally for engine access
-SDL_Window* TheSDL3Window = nullptr;
-
 // GAME TEXT FILE PATHS
 // TheSuperHackers @build felipebraz 13/02/2026
 // GameText.cpp uses these paths to load CSF and STR files (game localization)
@@ -98,77 +83,6 @@ const Char *g_strFile = "data/Generals.str";     ///< STR file path
 extern Int GameMain();
 
 /**
- * FilterSoftwareVulkanICDs
- *
- * Sets VK_DRIVER_FILES to only hardware Vulkan ICDs, excluding LLVMpipe/lavapipe.
- *
- * Workaround for Mesa/LLVM 20.x bug: libvulkan_lvp.so (LLVMpipe Vulkan ICD) crashes
- * during dlopen() static initialization with a null-ptr deref in llvm::Regex::Regex().
- * The Vulkan loader loads ALL ICDs found in the ICD directories when
- * vkEnumerateInstanceExtensionProperties() is called, which triggers the crash.
- * Filtering hardware-only ICDs via VK_DRIVER_FILES prevents loading libvulkan_lvp.so.
- *
- * Only applied when neither VK_DRIVER_FILES nor VK_ICD_FILENAMES is already set,
- * so the user can always override by setting those variables externally.
- *
- * GeneralsX @bugfix BenderAI 06/03/2026
- */
-static void FilterSoftwareVulkanICDs()
-{
-	if (getenv("VK_DRIVER_FILES") || getenv("VK_ICD_FILENAMES")) {
-		return;
-	}
-
-	auto icd_is_software = [](const char *name) -> bool {
-		char low[256] = "";
-		for (int i = 0; name[i] && i < 255; ++i) {
-			low[i] = (char)tolower((unsigned char)name[i]);
-		}
-		return strstr(low, "lvp") || strstr(low, "lavapipe") || strstr(low, "softpipe") || strstr(low, "llvmpipe");
-	};
-
-	static char hw_icds[4096] = "";
-	const char *patterns[] = {
-		"/usr/share/vulkan/icd.d/*.json",
-		"/etc/vulkan/icd.d/*.json",
-		nullptr
-	};
-
-	glob_t gl = {};
-	int gflags = 0;
-	for (int i = 0; patterns[i]; ++i) {
-		if (glob(patterns[i], gflags, nullptr, &gl) == 0) {
-			gflags = GLOB_APPEND;
-		}
-	}
-
-	bool found_hw = false;
-	for (size_t i = 0; i < gl.gl_pathc; ++i) {
-		const char *path = gl.gl_pathv[i];
-		const char *base = strrchr(path, '/');
-		base = base ? base + 1 : path;
-		if (icd_is_software(base)) {
-			fprintf(stderr, "INFO: Vulkan ICD filter: skipping software ICD '%s'\n", base);
-			continue;
-		}
-		if (found_hw) {
-			strncat(hw_icds, ":", sizeof(hw_icds) - strlen(hw_icds) - 1);
-		}
-		strncat(hw_icds, path, sizeof(hw_icds) - strlen(hw_icds) - 1);
-		found_hw = true;
-	}
-	globfree(&gl);
-
-	if (found_hw) {
-		setenv("VK_DRIVER_FILES", hw_icds, 1);
-		fprintf(stderr, "INFO: Vulkan ICD filter: VK_DRIVER_FILES=%s\n", hw_icds);
-	} else {
-		fprintf(stderr, "WARNING: Vulkan ICD filter: no hardware ICDs found, LLVMpipe exclusion skipped\n");
-		fprintf(stderr, "WARNING: If startup crashes in libvulkan_lvp.so, set VK_DRIVER_FILES manually\n");
-	}
-}
-
-/**
  * CreateGameEngine
  *
  * Factory function for SDL3GameEngine on Linux.
@@ -179,8 +93,7 @@ static void FilterSoftwareVulkanICDs()
 GameEngine *CreateGameEngine(void)
 {
 	fprintf(stderr, "INFO: CreateGameEngine() - Creating SDL3GameEngine for Linux\n");
-	SDL3GameEngine *engine = NEW SDL3GameEngine();
-	return engine;
+	return GeneralsX::Platform::createGameEngine();
 }
 
 /**
@@ -203,8 +116,8 @@ int main(int argc, char* argv[])
 	__argv = argv;
 
 	fprintf(stderr, "=================================================\n");
-	fprintf(stderr, " Command & Conquer Generals: Zero Hour (Linux)\n");
-	fprintf(stderr, " SDL3 + DXVK Build\n");
+	fprintf(stderr, " Command & Conquer Generals: Zero Hour\n");
+	fprintf(stderr, " SDL3 Modular Graphics & Audio Build\n");
 	fprintf(stderr, "=================================================\n\n");
 
 	try {
@@ -229,201 +142,32 @@ int main(int argc, char* argv[])
 		CommandLine::parseCommandLineForStartup();
 
 		// GeneralsX @bugfix Copilot 17/05/2026 Skip SDL3 window bootstrap for CLI/headless replay execution.
-#if defined(SAGE_USE_WEBGPU)
+#if defined(__EMSCRIPTEN__) && !defined(SAGE_GFX_DX8WASM)
 		setenv("CNC_GENERALS_ZH_PATH", "/GeneralsZH", 0);
 		setenv("CNC_GENERALS_PATH", "/Generals", 0);
 #endif
 		const bool isHeadlessMode = (TheGlobalData != nullptr && TheGlobalData->m_headless);
 		if (isHeadlessMode) {
-			fprintf(stderr, "INFO: Headless mode detected, skipping SDL3 video/Vulkan window initialization\n");
+			fprintf(stderr, "INFO: Headless mode detected, skipping SDL3 video/graphics window initialization\n");
 		} else {
 
-		// GeneralsX @bugfix felipebraz 16/02/2026
-		// Initialize SDL3 and Vulkan BEFORE creating GameEngine (fighter19 pattern)
-		// This prevents LLVM SIGSEGV crash during Vulkan driver enumeration
-		// Must be done here, not in SDL3GameEngine::init() which is too late
-		fprintf(stderr, "INFO: Initializing SDL3 video subsystem...\n");
-		if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
-			fprintf(stderr, "FATAL: Failed to initialize SDL3: %s\n", SDL_GetError());
+		if (TheGlobalData != nullptr && !TheGlobalData->getPath_UserData().isEmpty()) {
+			OptionPreferences prefs;
+			GeneralsX::Graphics::setConfiguredGraphicsDriver(prefs.getGraphicsDriver().str());
+		}
+
+		GeneralsX::Platform::WindowInitConfig windowConfig;
+		windowConfig.title = "Command & Conquer Generals: Zero Hour";
+		windowConfig.width = 1024;
+		windowConfig.height = 768;
+		windowConfig.initAudioSubsystem = true;
+		windowConfig.preInitDrivers = true;
+		windowConfig.showSplashOnInit = true;
+		if (!GeneralsX::Platform::initializeWindow(windowConfig, reinterpret_cast<void **>(&ApplicationHWnd))) {
 			return 1;
 		}
-
-#ifdef __EMSCRIPTEN__
-		// GeneralsX @build dx8wasm - the wasm backend (dx8wasm) renders via WebGL2,
-		// not Vulkan/DXVK. Create an OpenGL ES 3.0 window + context; dx8wasm adopts
-		// the current context (it does not create its own window on wasm).
-		fprintf(stderr, "INFO: Creating SDL3 OpenGL ES3 window (WebGL2)...\n");
-		SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-		SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-		SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);   // stencil-shadow volumes need it
-		// Opaque canvas: terrain's base pass writes vertex alpha=0. With an alpha-enabled
-		// (default) WebGL canvas, alpha=0 fragments composite transparent and the page
-		// shows through -> terrain looks black. ALPHA_SIZE=0 makes the canvas opaque.
-		SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
-		// NOT SDL_WINDOW_RESIZABLE. On Emscripten that flag means "the canvas follows the page":
-		// SDL's window-resize handler (Emscripten_HandleResize) reads the canvas CSS size on every
-		// browser resize and REWRITES canvas.width/height to it, then reports WINDOW_RESIZED so
-		// window->w becomes the CSS width -- with the engine's internal resolution never told, so
-		// the frame drew into a canvas of another size and the pointer scale (window->w / css_w)
-		// collapsed to 1:1 CSS pixels: the "enter fullscreen and the cursor is way off / the frame
-		// looks stale" defect (generals.fadilabib.com, 2026-08-27). Without the flag SDL never
-		// touches the canvas on a page resize. The resolution DOES follow the viewport, but through
-		// the engine, not behind its back: web/game-keys.js queues the viewport size and
-		// W3DDisplay.cpp's gx_apply_pending_render_resolution re-resolves via setDisplayMode
-		// (which calls SDL_SetWindowSize -- fine on a non-resizable window) and rebuilds the UI
-		// for it; the page's aspect-fit (web/game-html.mjs fit()) then CSS-scales whatever backing
-		// results, and SDL's live css-size read keeps the pointer mapping exact.
-		// Gate: generals-dx8wasm/web-runtime/resize-resolution-test.mjs.
-		TheSDL3Window = SDL_CreateWindow(
-			"Command & Conquer Generals: Zero Hour",
-			1024, 768, SDL_WINDOW_OPENGL);
-		if (!TheSDL3Window) {
-			fprintf(stderr, "FATAL: Failed to create SDL3 GL window: %s\n", SDL_GetError());
-			SDL_Quit();
-			return 1;
-		}
-		SDL_GLContext glctx = SDL_GL_CreateContext(TheSDL3Window);
-		if (!glctx) {
-			fprintf(stderr, "FATAL: Failed to create GL context: %s\n", SDL_GetError());
-			SDL_Quit();
-			return 1;
-		}
-		SDL_GL_MakeCurrent(TheSDL3Window, glctx);
-		fprintf(stderr, "INFO: SDL3 GL ES3 window + context created\n");
-
-		// Mouse accuracy: keep every coordinate space equal to the browser viewport.
-		// Resize the SDL window/canvas backing to the real viewport, then inject
-		// -xres/-yres = the canvas pixel size so the engine's internal resolution (which
-		// scaleMouseCoordinates divides into the click position) matches 1:1. Without this
-		// the internal res stays a fixed 1024x768 unrelated to the canvas the browser
-		// composites at DPR, and clicks drift. Ported from Generals-WebAssembly WebMain.cpp.
-		{
-			// Device pixels, same rule as web/game-keys.js's resize path (incl. its `?dpr=` override),
-			// so the boot resolution and every later one agree on what "native" means. Without this
-			// the first resize after boot would visibly re-render a HiDPI page from soft to sharp.
-			int vpW = MAIN_THREAD_EM_ASM_INT({
-				var dpr = window.devicePixelRatio || 1;
-				try { var o = parseFloat(new URLSearchParams(location.search).get('dpr')); if (o > 0) dpr = o; } catch (e) {}
-				return Math.round(window.innerWidth * dpr);
-			});
-			int vpH = MAIN_THREAD_EM_ASM_INT({
-				var dpr = window.devicePixelRatio || 1;
-				try { var o = parseFloat(new URLSearchParams(location.search).get('dpr')); if (o > 0) dpr = o; } catch (e) {}
-				return Math.round(window.innerHeight * dpr);
-			});
-			// (the canvas is sized below, once the clamp has been applied)
-
-			bool userSetRes = false;
-			for (int i = 1; i < __argc; ++i)
-				if (!strcmp(__argv[i], "-xres") || !strcmp(__argv[i], "-yres")) { userSetRes = true; break; }
-
-			// Render at the NATIVE canvas resolution (widescreen), matching the reference web
-			// port (WebMain.cpp). The engine supports non-4:3 (W3DDisplay filters/clamps widths
-			// to 4:3..16:9 and rescales the HUD/fonts to the resolution), so no 4:3 pillarbox is
-			// needed. The old 4:3 box left black side-bars + a gap under the HUD, and forced a
-			// non-1024x768 backbuffer that (before the d3d8.cpp adapter-mode fix) degraded to
-			// 16-bit and stripped texture alpha. -xres/-yres = the full canvas; d3d8.cpp
-			// enumerates this exact size as a 32-bit mode, so the backbuffer stays 32-bit.
-			// Same clamp every later resolution change goes through (W3DDisplay.cpp): the 4:3..16:9
-			// band and the engine floor. Without it a 21:9 screen booted at 21:9 and snapped to 16:9
-			// on the first resize.
-			int winW = vpW, winH = vpH;
-			if (winW >= 640 && winH >= 480) {
-				gx_clamp_render_resolution(&winW, &winH);
-				SDL_SetWindowSize(TheSDL3Window, winW, winH);
-			}
-			if (!userSetRes && winW >= 640 && winH >= 480) {
-				static char xv[16], yv[16], xf[] = "-xres", yf[] = "-yres";
-				static char* nargv[64];
-				snprintf(xv, sizeof(xv), "%d", winW);   // gx_clamp_render_resolution already made these even
-				snprintf(yv, sizeof(yv), "%d", winH);
-				int n = 0;
-				for (int i = 0; i < __argc && n < 59; ++i) nargv[n++] = __argv[i];
-				nargv[n++] = xf; nargv[n++] = xv; nargv[n++] = yf; nargv[n++] = yv; nargv[n] = nullptr;
-				__argv = nargv; __argc = n;
-				fprintf(stderr, "INFO: Web internal resolution set to %sx%s\n", xv, yv);
-			}
-		}
-#else
-		// Set DXVK WSI driver before loading Vulkan
-#if defined(SAGE_USE_WEBGPU)
-		setenv("CNC_GENERALS_ZH_PATH", "/GeneralsZH", 1);
-		setenv("CNC_GENERALS_PATH", "/Generals", 1);
-#else
-		setenv("DXVK_WSI_DRIVER", "SDL3", 1);
-
-		// GeneralsX @bugfix BenderAI 06/03/2026 - Exclude LLVMpipe Vulkan ICD before loading Vulkan.
-		// libvulkan_lvp.so crashes during static initialization with LLVM 20.x when the Vulkan
-		// loader enumerates all ICDs. Restrict to hardware ICDs first.
-		FilterSoftwareVulkanICDs();
-		GeneralsX::Audio::preInitAudioDriver();
-
-		// Load Vulkan library for DXVK DirectX8→Vulkan translation
-		fprintf(stderr, "INFO: Loading Vulkan library...\n");
-		if (!SDL_Vulkan_LoadLibrary(nullptr)) {
-			fprintf(stderr, "WARNING: Failed to load Vulkan: %s\n", SDL_GetError());
-			fprintf(stderr, "WARNING: Continuing without Vulkan (may use software rendering)\n");
-		}
-#endif
-
-		// Create SDL3 window
-		fprintf(stderr, "INFO: Creating SDL3 window...\n");
-#if defined(SAGE_USE_WEBGPU)
-		// Browser canvas size is synced by WebGPUContext/W3DDisplay; avoid SDL_WINDOW_RESIZABLE so CSS letterboxing does not skew mouse scaling.
-		Uint32 windowFlags = SDL_WINDOW_HIDDEN;
-#else
-		Uint32 windowFlags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;  // Start hidden, show after D3D init
-#endif
-#ifdef __APPLE__
-		// GeneralsX @bugfix macOS HiDPI: request a native-resolution (Retina) Metal drawable so the
-		// DXVK swapchain renders at physical pixels instead of being upscaled by the compositor.
-		// Requires NSHighResolutionCapable=true in the app bundle, the DXVK SDL3 WSI querying pixels
-		// (SDL_GetWindowSizeInPixels), and the density-aware pillarbox/mouse mapping in DX8Wrapper.
-		windowFlags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
-#endif
-		TheSDL3Window = SDL_CreateWindow(
-			"Command & Conquer Generals: Zero Hour",
-			1024, 768,  // Default resolution
-			windowFlags
-		);
-
-		if (!TheSDL3Window) {
-			fprintf(stderr, "FATAL: Failed to create SDL3 window: %s\n", SDL_GetError());
-			SDL_Quit();
-			return 1;
-		}
-#endif
-
-		// GeneralsX @bugfix Claude 11/08/2026 Multi-monitor: SDL_CreateWindow() takes no position and
-		// resolves to SDL_WINDOWPOS_UNDEFINED, which SDL maps to display index 0 of its own enumeration
-		// order — not necessarily the OS primary display. On multi-monitor setups the game could open on
-		// a secondary monitor, and fullscreen then inherited that same wrong display. Pin the initial
-		// placement to the primary display while the window is still hidden, so there is no visible jump.
-#if !defined(SAGE_USE_WEBGPU)
-		{
-			const SDL_DisplayID primaryDisplay = SDL_GetPrimaryDisplay();
-			if (primaryDisplay != 0) {
-				const int centered = SDL_WINDOWPOS_CENTERED_DISPLAY(primaryDisplay);
-				if (!SDL_SetWindowPosition(TheSDL3Window, centered, centered)) {
-					// Wayland refuses programmatic positioning and lets the compositor place the window.
-					// Not fatal — the game is still usable, it just lands wherever the compositor decides.
-					fprintf(stderr, "WARNING: SDL_SetWindowPosition(primary display) failed: %s\n", SDL_GetError());
-				}
-			} else {
-				fprintf(stderr, "WARNING: SDL_GetPrimaryDisplay failed: %s\n", SDL_GetError());
-			}
-		}
-#endif
-
-		// Store window handle globally (cast SDL_Window* to HWND for compatibility)
-		ApplicationHWnd = (HWND)TheSDL3Window;
-		fprintf(stderr, "INFO: SDL3 window created successfully\n");
-		// GeneralsX @build dx8wasm - no splash window in the browser: a second SDL window would claim
-		// the canvas (2D surface) that dx8wasm's WebGL2 context needs.
-#if !defined(SAGE_USE_WEBGPU) && !defined(__EMSCRIPTEN__)
-		gx::SDL3SplashScreen::show("Command & Conquer Generals: Zero Hour");
+#ifdef SAGE_GFX_DX8WASM
+		gx_apply_browser_viewport(); // canvas size, and -xres/-yres to match it
 #endif
 		}
 
@@ -441,12 +185,7 @@ int main(int argc, char* argv[])
 	}
 
 	// Cleanup SDL3 resources
-	if (TheSDL3Window) {
-		SDL_DestroyWindow(TheSDL3Window);
-		TheSDL3Window = nullptr;
-		ApplicationHWnd = nullptr;
-	}
-	SDL_Quit();
+	GeneralsX::Platform::shutdownWindow(reinterpret_cast<void **>(&ApplicationHWnd));
 
 	// GeneralsX @bugfix BenderAI 14/02/2026 Cleanup Version singleton
 	if (TheVersion) {

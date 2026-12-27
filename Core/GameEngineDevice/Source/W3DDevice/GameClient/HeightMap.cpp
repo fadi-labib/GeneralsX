@@ -45,7 +45,10 @@
 //-----------------------------------------------------------------------------
 //         Includes
 //-----------------------------------------------------------------------------
+#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "W3DDevice/GameClient/HeightMap.h"
+
+#include <Utility/algorithm_adapter.h>
 
 #ifndef USE_FLAT_HEIGHT_MAP // Flat height map uses flattened textures. jba. [3/20/2003]
 
@@ -89,6 +92,8 @@
 #include "W3DDevice/GameClient/W3DCustomScene.h"
 
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
+#include <algorithm>
+#include <vector>
 
 
 #define no_OPTIMIZED_HEIGHTMAP_LIGHTING	01
@@ -1053,6 +1058,9 @@ Int HeightMapRenderObjClass::updateBlock(Int x0, Int y0, Int x1, Int y1,  WorldH
 //=============================================================================
 HeightMapRenderObjClass::~HeightMapRenderObjClass()
 {
+	if (TheHeightMap == this)
+		TheHeightMap = nullptr;
+
 	freeMapResources();
 
 	delete [] m_extraBlendTilePositions;
@@ -1484,9 +1492,7 @@ void HeightMapRenderObjClass::On_Frame_Update()
 				}
 			} else {
 				// wrap occurred, so we are outside of this range.
-				int tmp=yCoordMin;
-				yCoordMin = yCoordMax;
-				yCoordMax = tmp;
+				std::swap(yCoordMin, yCoordMax);
 				for (k=0; k<numDynaLights; k++) {
 					if (enabledLights[k]->m_minY <=  yCoordMin ||
 						enabledLights[k]->m_maxY >= yCoordMax) {
@@ -1530,9 +1536,7 @@ void HeightMapRenderObjClass::On_Frame_Update()
 					}
 				} else {
 					// wrap occurred, so we are outside of this range.
-					int tmp=xCoordMin;
-					xCoordMin = xCoordMax;
-					xCoordMax = tmp;
+					std::swap(xCoordMin, xCoordMax);
 					for (k=0; k<numDynaLights; k++) {
 						if (enabledLights[k]->m_minX <=  xCoordMin ||
 							enabledLights[k]->m_maxX >= xCoordMax) {
@@ -1902,6 +1906,8 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera, const Vector3 *c
 void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 {
 	//USE_PERF_TIMER(Terrain_Render)
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Terrain render timer
+	GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addTerrainNs);
 
 	Int i,j,devicePasses;
 	W3DShaderManager::ShaderTypes st;
@@ -2044,7 +2050,7 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
  		W3DShaderManager::setTexture(3,m_stageThreeTexture);//noise
 		//Disable writes to destination alpha channel (if there is one)
 		if (Renderer::Get_Back_Buffer_Format() == WW3D_FORMAT_A8R8G8B8)
-			DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE,D3DCOLORWRITEENABLE_BLUE|D3DCOLORWRITEENABLE_GREEN|D3DCOLORWRITEENABLE_RED);
+			Renderer::Set_Color_Write_Mask(RenderColorWrite_RGB);
 	}
 
 	Int pass;
@@ -2238,8 +2244,53 @@ void HeightMapRenderObjClass::renderExtraBlendTiles()
 	if (maxBlendTiles > 10000)	//we can only fit about 10000 tiles into a single VB.
 		maxBlendTiles = 10000;
 
-	DynamicVBAccessClass vb_access(BUFFER_TYPE_DYNAMIC_DX8,DX8_FVF_XYZNDUV2,maxBlendTiles*4);
-	DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8,maxBlendTiles*6);
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Gather visible extra blend tiles first so DynamicVB/IB lock only exact count.
+	struct VisibleExtraBlendTile
+	{
+		Int x;
+		Int y;
+		Real U[4];
+		Real V[4];
+		UnsignedByte alpha[4];
+		Bool flipState;
+		Bool cliffState;
+	};
+	static std::vector<VisibleExtraBlendTile> visibleTiles;
+	visibleTiles.clear();
+
+	//Loop over visible terrain and extract all the tiles that need extra blend
+	Int drawEdgeY=m_map->getDrawOrgY()+m_map->getDrawHeight()-1;
+	Int drawEdgeX=m_map->getDrawOrgX()+m_map->getDrawWidth()-1;
+	if (drawEdgeX > (m_map->getXExtent()-1))
+		drawEdgeX = m_map->getXExtent()-1;
+	if (drawEdgeY > (m_map->getYExtent()-1))
+		drawEdgeY = m_map->getYExtent()-1;
+	Int drawStartX=m_map->getDrawOrgX();
+	Int drawStartY=m_map->getDrawOrgY();
+
+	for (Int j=0; j<m_numExtraBlendTiles; j++)
+	{
+		if (static_cast<Int>(visibleTiles.size()) >= maxBlendTiles)
+			break;	//no room in vertex buffer
+
+		VisibleExtraBlendTile tile;
+		tile.x = m_extraBlendTilePositions[j] & 0xffff;
+		tile.y = m_extraBlendTilePositions[j] >> 16;
+
+		if (tile.x >= drawStartX && tile.x < drawEdgeX &&
+			tile.y >= drawStartY && tile.y < drawEdgeY &&
+			m_map->getExtraAlphaUVData(tile.x,tile.y,tile.U,tile.V,tile.alpha,&tile.flipState, &tile.cliffState))
+		{
+			visibleTiles.push_back(tile);
+		}
+	}
+
+	if (visibleTiles.empty())
+		return;
+
+	const Int visibleTileCount = static_cast<Int>(visibleTiles.size());
+	DynamicVBAccessClass vb_access(BUFFER_TYPE_DYNAMIC_DX8,DX8_FVF_XYZNDUV2,visibleTileCount*4);
+	DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8,visibleTileCount*6);
 	{
 
 		DynamicVBAccessClass::WriteLockClass lock(&vb_access);
@@ -2251,30 +2302,16 @@ void HeightMapRenderObjClass::renderExtraBlendTiles()
 
 		const UnsignedByte* data = m_map->getDataPtr();
 
-		//Loop over visible terrain and extract all the tiles that need extra blend
-		Int drawEdgeY=m_map->getDrawOrgY()+m_map->getDrawHeight()-1;
-		Int drawEdgeX=m_map->getDrawOrgX()+m_map->getDrawWidth()-1;
-		if (drawEdgeX > (m_map->getXExtent()-1))
-			drawEdgeX = m_map->getXExtent()-1;
-		if (drawEdgeY > (m_map->getYExtent()-1))
-			drawEdgeY = m_map->getYExtent()-1;
-		Int drawStartX=m_map->getDrawOrgX();
-		Int drawStartY=m_map->getDrawOrgY();
-
-		for (Int j=0; j<m_numExtraBlendTiles; j++)
+		for (Int j=0; j<visibleTileCount; j++)
 		{
-			if (vertexCount >= (maxBlendTiles*4))
-				break;	//no room in vertex buffer
-
-			Real U[4],V[4];
-			UnsignedByte alpha[4];
-			Bool flipState,cliffState;
-			Int x = m_extraBlendTilePositions[j] & 0xffff;
-			Int y = m_extraBlendTilePositions[j] >> 16;
-
-			if (x >= drawStartX && x < drawEdgeX &&
-				y >= drawStartY && y < drawEdgeY &&
-				m_map->getExtraAlphaUVData(x,y,U,V,alpha,&flipState, &cliffState))
+			const VisibleExtraBlendTile &tile = visibleTiles[j];
+			const Int x = tile.x;
+			const Int y = tile.y;
+			const Real *U = tile.U;
+			const Real *V = tile.V;
+			const UnsignedByte *alpha = tile.alpha;
+			Bool flipState = tile.flipState;
+			const Bool cliffState = tile.cliffState;
 			{
 				//this tile is inside visible region and has 3rd blend layer.
 

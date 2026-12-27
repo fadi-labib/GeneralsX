@@ -133,6 +133,7 @@ GlobalData* GlobalData::m_theOriginal = nullptr;
 	{ "PostProcessFXAA",				INI::parseBool,				nullptr,			offsetof( GlobalData, m_postProcessFXAA ) },
 	// GeneralsX @feature Mr. Meeseeks 16/10/2026 Tactical ground indicator for airborne units (C&C3 style ground ring)
 	{ "AirUnitGroundIndicator",			INI::parseBool,				nullptr,			offsetof( GlobalData, m_airUnitGroundIndicator ) },
+	{ "ShowFPS",						INI::parseBool,				nullptr,			offsetof( GlobalData, m_showFPS ) },
 	{ "UseShadowDecals",						INI::parseBool,				nullptr,			offsetof( GlobalData, m_useShadowDecals ) },
 	{ "TextureReductionFactor",			INI::parseInt,				nullptr,			offsetof( GlobalData, m_textureReductionFactor ) },
 	{ "UseBehindBuildingMarker",		INI::parseBool,				nullptr,			offsetof( GlobalData, m_enableBehindBuildingMarkers ) },
@@ -631,6 +632,8 @@ GlobalData::GlobalData()
 	m_vTune = false;
 	m_checkForLeaks = TRUE;
 	m_benchmarkTimer = -1;
+	m_saveAtFrame = 0;
+	m_saveToFile = "commandline.sav";
 	m_allowUnselectableSelection = FALSE;
 	m_disableCameraFade = false;
 	m_disableScriptedInputDisabling = false;
@@ -714,6 +717,7 @@ GlobalData::GlobalData()
 	m_postProcessHDR = TRUE;
 	m_postProcessFXAA = FALSE;
 	m_airUnitGroundIndicator = TRUE;
+	m_showFPS = FALSE;
 	m_useShadowDecals = FALSE;
 	m_textureReductionFactor = -1;
 	m_enableBehindBuildingMarkers = TRUE;
@@ -1261,10 +1265,7 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	ini->initFromINI( TheWritableGlobalData, s_GlobalDataFieldParseTable );
 
 	TheWritableGlobalData->m_userDataDir.clear();
-
-	// GeneralsX @feature Bender 01/04/2026 Cross-platform user data directory handling
-	// Adopts upstream refactoring with extended cross-platform support
-	TheWritableGlobalData->m_userDataDir = BuildUserDataPathFromIni();
+	TheWritableGlobalData->m_userDataDir = BuildUserDataPath(TheWritableGlobalData->m_userDataLeafName.str());
 	CreateDirectory(TheWritableGlobalData->m_userDataDir.str(), nullptr);
 
 	// override INI values with user preferences
@@ -1350,6 +1351,7 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	TheWritableGlobalData->m_postProcessHDR = optionPref.getPostProcessHDR(TheWritableGlobalData->m_postProcessHDR);
 	TheWritableGlobalData->m_postProcessFXAA = optionPref.getPostProcessFXAA(TheWritableGlobalData->m_postProcessFXAA);
 	TheWritableGlobalData->m_airUnitGroundIndicator = optionPref.getAirUnitGroundIndicator(TheWritableGlobalData->m_airUnitGroundIndicator);
+	TheWritableGlobalData->m_showFPS = optionPref.getShowFPS(TheWritableGlobalData->m_showFPS);
 
 	TheWritableGlobalData->m_antiAliasLevel = optionPref.getAntiAliasing();
 	TheWritableGlobalData->m_textureFilteringMode = optionPref.getTextureFilterMode();
@@ -1462,7 +1464,7 @@ UnsignedInt GlobalData::generateExeCRC()
 	return exeCRC.get();
 }
 
-AsciiString GlobalData::BuildUserDataPathFromIni()
+AsciiString GlobalData::BuildUserDataPath(const char* leafName)
 {
 	AsciiString userDataDir;
 
@@ -1509,7 +1511,7 @@ AsciiString GlobalData::BuildUserDataPathFromIni()
 		if (!myDocumentsDirectory.endsWith("\\"))
 			myDocumentsDirectory.concat('\\');
 
-		myDocumentsDirectory.concat(TheWritableGlobalData->m_userDataLeafName.str());
+		myDocumentsDirectory.concat(leafName);
 
 		if (!myDocumentsDirectory.endsWith("\\"))
 			myDocumentsDirectory.concat('\\');

@@ -40,20 +40,13 @@ static void drawFramerateBar();
 #include <stdlib.h>
 #include <windows.h>
 #ifdef SAGE_USE_SDL3
-#include "SDL3Device/SDL3SplashScreen.h"
+#include "Platform/PlatformWindow.h"
 #endif
 // GeneralsX @bugfix BenderAI 13/02/2026 - io.h is Windows-specific, use unistd.h on Linux
 #ifdef _WIN32
 #include <io.h>
 #else
 #include <unistd.h> // access() for file existence checks
-#endif
-#ifdef SAGE_USE_SDL3
-#include <SDL3/SDL.h>
-#endif
-#ifdef __EMSCRIPTEN__
-#include <emscripten.h> // EMSCRIPTEN_KEEPALIVE for gx_request_render_resolution
-#include <atomic> // cross-thread handoff for the pending fullscreen resolution request
 #endif
 #include <time.h>
 #include <vector>
@@ -63,6 +56,8 @@ static void drawFramerateBar();
 #include "Common/ThingFactory.h"
 #include "Common/GlobalData.h"
 #include "Common/PerfTimer.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
+#include "Lib/Profile.h"
 #include "Common/FileSystem.h"
 #include "Common/LocalFileSystem.h"
 #include "Common/Player.h"
@@ -76,18 +71,9 @@ static void drawFramerateBar();
 #include "GameClient/Drawable.h"
 #include "GameClient/GameText.h"
 #include "GameClient/GraphDraw.h"
-#include "GameClient/HeaderTemplate.h" // TheHeaderTemplateManager, for gx_apply_pending_render_resolution
-#include "GameClient/InGameUI.h" // TheInGameUI, for gx_apply_pending_render_resolution
 #include "GameClient/Line2D.h"
+#include "GameClient/Keyboard.h"
 #include "GameClient/Mouse.h"
-#include "GameClient/Shell.h" // TheShell, for gx_apply_pending_render_resolution
-#include "GameClient/ControlBar.h" // TheControlBar, for the mid-match HUD rebuild in gx_apply_pending_render_resolution
-#include "GameClient/WindowLayout.h" // the cached options layout, same
-#include "GameClient/GUICallbacks.h" // ShowControlBar, same
-#include "GameClient/GameWindowTransitions.h" // TheTransitionHandler, same
-#include "GameClient/GameWindowManager.h" // TheWindowManager, for the stale-HUD cleanup
-#include "Common/NameKeyGenerator.h"
-#include "GameClient/GadgetStaticText.h" // GadgetStaticTextSetText, for the money label re-seed
 #include "GameClient/GlobalLanguage.h"
 #include "GameClient/Water.h"
 
@@ -127,6 +113,8 @@ static void drawFramerateBar();
 #include "WW3D2/textureloader.h"
 #include "WW3D2/mesh.h"
 #include "WW3D2/hlod.h"
+#include "Common/OptionPreferences.h"
+#include "GraphicsDriver/GraphicsDriver.h"
 #include "WW3D2/meshmatdesc.h"
 #include "WW3D2/meshmdl.h"
 #include "WW3D2/rddesc.h"
@@ -139,6 +127,8 @@ static void drawFramerateBar();
 #endif
 
 #include "WinMain.h"
+
+#include <Utility/algorithm_adapter.h>
 
 
 // DEFINE AND ENUMS ///////////////////////////////////////////////////////////
@@ -280,20 +270,6 @@ void StatDumpClass::dumpStats( Bool brief, Bool flagSpikes )
   if ( flagSpikes && overallFailedPathfinds > 0 )
   	fprintf( m_fp, "                                                                      FAILEDPATHFINDS OUT OF TOLERANCE(0)\n" );
 	fprintf( m_fp, "\n" );
-
-	// Script stats
-	Real timeLastFrame, slowScript1, slowScript2;
-	AsciiString slowScripts = TheScriptEngine->getStats(&timeLastFrame, &slowScript1, &slowScript2);
-	fprintf( m_fp, "\n" );
-	fprintf( m_fp, "Script Engine Statistics:\n" );
-	fprintf( m_fp, "  Total time last frame: %.5f msec\n", timeLastFrame*1000 );
-	fprintf( m_fp, "    -Slowest 2 scripts      %s\n", slowScripts.str() );
-	fprintf( m_fp, "    -Slowest 2 script times %.5f msec, %.5f msec \n", slowScript1*1000, slowScript2*1000 );
-  if ( flagSpikes && slowScript1*1000 > 0.2f || slowScript2*1000 > 0.2f )
-  	fprintf( m_fp, "                                                                      SLOW SCRIPT OUT OF TOLERANCE(0.2)\n" );
-	fprintf( m_fp, "\n" );
-
-
 
 	//PartitionMgr stats
 	double gcoTimeThisFrameTotal, gcoTimeThisFrameAvg;
@@ -447,12 +423,17 @@ W3DDisplay::W3DDisplay()
 	for (i = 0; i < DisplayStringCount; i++)
 		m_displayStrings[i] = nullptr;
 	m_benchmarkDisplayString = nullptr;
+	m_fpsOverlayString = nullptr;
+	m_lastFpsOverlayUpdateMs = 0;
 	m_cinematicDisplayString = nullptr;
 
 	m_batchTexture = nullptr;
 	m_batchMode = DRAW_IMAGE_ALPHA;
 	m_batchGrayscale = FALSE;
 	m_batchNeedsInit = FALSE;
+	m_batchTexCacheCount = 0;
+	for (i = 0; i < MAX_BATCH_TEXTURE_CACHE; ++i)
+		m_batchTexCache[i].texture = nullptr;
 
 	m_historyOffset = 0;
 	m_historyCount = 1;
@@ -490,9 +471,15 @@ W3DDisplay::~W3DDisplay()
 		TheDisplayStringManager->freeDisplayString(m_benchmarkDisplayString);
 	}
 
+	if( m_fpsOverlayString ) {
+		TheDisplayStringManager->freeDisplayString(m_fpsOverlayString);
+		m_fpsOverlayString = nullptr;
+	}
+
 	TheDisplayStringManager->freeDisplayString(m_cinematicDisplayString);
 
 	// delete 2D renderer
+	clearBatchTextureCache();
 	if( m_2DRender )
 	{
 
@@ -545,482 +532,6 @@ inline Bool isResolutionSupported(const ResolutionDescClass &res)
 	return res.Width >= DEFAULT_DISPLAY_WIDTH && res.BitDepth >= minBitDepth;
 }
 
-// Shared with the web-only fullscreen resolution bridge below: every resolution this engine
-// offers (options menu or otherwise) has its width clamped to between the 4:3 and 16:9 widths
-// for its height. Extracted so both call sites can't drift apart on the exact arithmetic.
-inline Int clampWidthToAspectBand(Int w, Int h)
-{
-	Int minW = h * 4 / 3;
-	Int maxW = h * 16 / 9;
-	if (w < minW) w = minW;
-	if (w > maxW) w = maxW;
-	return w;
-}
-
-// SDL3 display size providers for DX8Wrapper pillarbox (registered at init)
-#ifdef SAGE_USE_SDL3
-static bool SDL3_GetNativeDisplaySize(int& outW, int& outH, float& outDensity)
-{
-	extern SDL_Window* TheSDL3Window;
-	if (!TheSDL3Window) return false;
-	SDL_DisplayID displayId = SDL_GetDisplayForWindow(TheSDL3Window);
-	const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(displayId);
-	if (!mode || mode->w <= 0 || mode->h <= 0) return false;
-	outDensity = mode->pixel_density > 0 ? mode->pixel_density : 1.0f;
-	outW = (int)(mode->w * outDensity);
-	outH = (int)(mode->h * outDensity);
-	return true;
-}
-
-static bool SDL3_GetWindowSizeInPixels(int& outW, int& outH, float& outDensity)
-{
-	extern SDL_Window* TheSDL3Window;
-	if (!TheSDL3Window) return false;
-	int logW = 0, logH = 0, physW = 0, physH = 0;
-	SDL_GetWindowSize(TheSDL3Window, &logW, &logH);
-	SDL_GetWindowSizeInPixels(TheSDL3Window, &physW, &physH);
-	if (physW <= 0 || physH <= 0) return false;
-	outW = physW;
-	outH = physH;
-	outDensity = (logW > 0) ? (float)physW / (float)logW : 1.0f;
-	return true;
-}
-
-// GeneralsX @bugfix GitHub Copilot 28/04/2026 Ensure SDL3 fullscreen transition actually lands in native fullscreen and foreground.
-static void SDL3_EnsureNativeFullscreen(SDL_Window* window)
-{
-	if (!window) return;
-
-	for (int attempt = 0; attempt < 3; ++attempt) {
-		SDL_PumpEvents();
-		if ((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0) {
-			break;
-		}
-		if (!SDL_SetWindowFullscreen(window, true)) {
-			fprintf(stderr, "WARNING: SDL_SetWindowFullscreen(retry) failed: %s\n", SDL_GetError());
-			break;
-		}
-	}
-
-	SDL_RaiseWindow(window);
-}
-
-// GeneralsX @bugfix Claude 11/08/2026 Re-center the window after a resolution change. SDL keeps the
-// window's top-left anchor across SDL_SetWindowSize(), so growing from the 1024x768 bootstrap size to
-// the configured resolution expanded the window down and to the right, pushing it partly off-screen.
-// Center on the window's current display, clamped to the usable bounds so it stays clear of the macOS
-// menu bar / Linux panels.
-//
-// width/height MUST be logical points, not physical pixels — SDL_GetDisplayUsableBounds() reports
-// logical coordinates, so mixing units here places the window by a factor of the display density.
-static void SDL3_CenterWindowOnCurrentDisplay(SDL_Window* window, Int width, Int height)
-{
-	if (!window) return;
-
-	const SDL_DisplayID displayId = SDL_GetDisplayForWindow(window);
-	SDL_Rect usable{};
-	if (displayId == 0 || !SDL_GetDisplayUsableBounds(displayId, &usable)) {
-		fprintf(stderr, "WARNING: cannot resolve usable bounds for window display: %s\n", SDL_GetError());
-		return;
-	}
-
-	Int x = usable.x + (usable.w - width) / 2;
-	Int y = usable.y + (usable.h - height) / 2;
-
-	// A window larger than the usable area must still anchor to that area's top-left corner, otherwise
-	// the title bar ends up off-screen and the user cannot drag the window back into view.
-	if (x < usable.x) x = usable.x;
-	if (y < usable.y) y = usable.y;
-
-	if (!SDL_SetWindowPosition(window, x, y)) {
-		fprintf(stderr, "WARNING: SDL_SetWindowPosition(%d,%d) failed: %s\n", x, y, SDL_GetError());
-	}
-}
-
-// GeneralsX @bugfix GitHub Copilot 27/04/2026 Apply SDL3 window sizing/fullscreen only after the final render resolution is known.
-static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, Int renderHeight)
-{
-	extern SDL_Window* TheSDL3Window;
-	if (!TheSDL3Window) return;
-
-#ifdef __EMSCRIPTEN__
-	// Browser fullscreen requires a user gesture, and each toggle resizes the canvas,
-	// which shifts the mouse coordinate mapping (clicks land differently every time) and
-	// causes a click->fullscreen->revert flicker. Always stay windowed on wasm.
-	// (Upstream's WebGPU port returns here after a bare SDL_SetWindowSize(render size);
-	// the dx8wasm build keeps taking the windowed branch below, which also converts the
-	// render size to logical points, as it did before the 2026-12 merge.)
-	windowed = TRUE;
-#endif
-
-	if (!windowed) {
-		if (!SDL_SetWindowFullscreen(TheSDL3Window, false)) {
-			fprintf(stderr, "WARNING: SDL_SetWindowFullscreen(false) failed: %s\n", SDL_GetError());
-		}
-
-		SDL_DisplayID displayId = SDL_GetDisplayForWindow(TheSDL3Window);
-		const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(displayId);
-		if (mode) {
-			// GeneralsX @bugfix MrMeeseeks 02/07/2026 Pass nullptr to request Desktop Fullscreen (Spaces) instead of Exclusive mode.
-			if (!SDL_SetWindowFullscreenMode(TheSDL3Window, nullptr)) {
-				fprintf(stderr, "WARNING: SDL_SetWindowFullscreenMode(nullptr) failed: %s\n", SDL_GetError());
-			}
-		}
-		else {
-			fprintf(stderr, "WARNING: SDL_GetCurrentDisplayMode failed for fullscreen transition\n");
-		}
-	}
-	else {
-		// GeneralsX @bugfix Claude 11/08/2026 Convert the render resolution to logical points before
-		// sizing the window. renderWidth/Height are PHYSICAL pixels — buildFilteredResolutions() clamps
-		// against SDL3_GetNativeDisplaySize(), which returns mode->w * pixel_density — but
-		// SDL_SetWindowSize() takes LOGICAL points. On a 2x Retina display that made the window twice as
-		// wide as intended (a 3840px render size produced a 7680px-wide window), which spilled across
-		// onto the adjacent monitor and dragged the whole window there, since SDL resolves a window's
-		// display by its center point.
-		//
-		// Derive the ratio from the window itself rather than the display's pixel_density: the drawable
-		// is only scaled when the window carries SDL_WINDOW_HIGH_PIXEL_DENSITY (set on macOS only), so
-		// this correctly collapses to 1.0 elsewhere and leaves non-HiDPI platforms untouched.
-		Int logicalWidth = renderWidth;
-		Int logicalHeight = renderHeight;
-		{
-			int logW = 0, logH = 0, pixW = 0, pixH = 0;
-			SDL_GetWindowSize(TheSDL3Window, &logW, &logH);
-			SDL_GetWindowSizeInPixels(TheSDL3Window, &pixW, &pixH);
-			if (logW > 0 && logH > 0 && pixW > 0 && pixH > 0) {
-				const Real scaleX = (Real)pixW / (Real)logW;
-				const Real scaleY = (Real)pixH / (Real)logH;
-				if (scaleX > 0.0f) logicalWidth = (Int)(renderWidth / scaleX);
-				if (scaleY > 0.0f) logicalHeight = (Int)(renderHeight / scaleY);
-			}
-		}
-
-		if (!SDL_SetWindowSize(TheSDL3Window, logicalWidth, logicalHeight)) {
-			fprintf(stderr, "WARNING: SDL_SetWindowSize(%d,%d) failed: %s\n", logicalWidth, logicalHeight, SDL_GetError());
-		}
-		SDL3_CenterWindowOnCurrentDisplay(TheSDL3Window, logicalWidth, logicalHeight);
-	}
-
-	if (!windowed) {
-		if (!SDL_SetWindowFullscreen(TheSDL3Window, true)) {
-			fprintf(stderr, "WARNING: SDL_SetWindowFullscreen(true) failed: %s\n", SDL_GetError());
-		}
-		SDL3_EnsureNativeFullscreen(TheSDL3Window);
-	}
-}
-
-#ifdef __EMSCRIPTEN__
-// web/game-keys.js queues gx_request_render_resolution(innerWidth, innerHeight) -- debounced,
-// on every window resize AND every fullscreenchange -- so the engine's internal resolution
-// follows the real viewport (windowed or fullscreen) instead of CSS-scaling a boot-time image.
-//
-// Two functions, not one, because of WHERE each is allowed to run. DOM events fire on the
-// browser's main JS thread; -sPROXY_TO_PTHREAD=1 (emscripten.cmake) runs main() -- and the GL
-// context setDisplayMode ultimately touches -- on a SEPARATE worker thread. Calling straight into
-// setDisplayMode from the DOM handler crashes (`unreachable`, confirmed by direct repro).
-// gx_request_render_resolution is trivial and thread-agnostic (stores two ints);
-// gx_apply_pending_render_resolution does the real work and is only ever called from
-// wasm_engine_frame (GameEngine.cpp), which IS the correct worker thread.
-//
-// Why the apply is NOT simply the Options menu's resolution sequence (the 2026-08-28 pass-3
-// regression, docs/archive/RESULTS-2026-08-28-fullscreen-native-resolution-findings.md): OptionsMenu.cpp
-// runs setDisplayMode + TheShell->recreateWindowLayouts() + TheInGameUI->recreateControlBar(),
-// and that sequence is only ever reachable from the top-level main menu -- in a match the
-// resolution combo is disabled (OptionsMenu.cpp, `comboBoxResolution->winEnable(FALSE)`), and
-// the shell stack there is exactly [MainMenu]. Fired anywhere else it breaks things the menu path
-// never exercises:
-//   * recreateWindowLayouts() destroys every screen on the shell stack and re-pushes them by
-//     filename, which re-runs each screen's init callback. The stack is deliberately KEPT during
-//     a match (Shell::hideShell's own comment), so mid-match this re-runs MainMenuInit ->
-//     TheShell->showShellMap(TRUE) -> "we're in some other kind of game, clear it out" ->
-//     TheGameLogic->exitGame() + MSG_NEW_GAME(GAME_SHELL): the player's match is torn down and
-//     the shell map loads. That is the "game resets like going from fullscreen to window".
-//   * recreateControlBar() alone rebuilds ControlBar.wnd without the per-match setup
-//     GameLogic::startNewGame does afterwards (setControlBarSchemeByPlayer +
-//     initSpecialPowershortcutBar + ShowControlBar); the result, reproduced headlessly, is the HUD
-//     frame gone and its gadgets scattered over the terrain.
-// So the apply branches on context. In the shell (no game, or the shell-map game): the full
-// Options-menu sequence, which is what repositions already-built menu screens. In a real match:
-// only the HUD is rebuilt (with the match-start setup), and the shell rebuild is deferred until
-// the shell game is back -- its screens are hidden meanwhile, so nothing stale is ever shown.
-// The one rule for what a viewport becomes as a render resolution: the engine floor
-// (DEFAULT_DISPLAY_WIDTH x DEFAULT_DISPLAY_HEIGHT -- isResolutionSupported), even dimensions, and the
-// width inside the 4:3..16:9 band. Shared with SDL3Main.cpp's boot path (extern "C" so it needs no
-// header): the boot used to pass the raw viewport as -xres/-yres, so a 21:9 screen booted at 21:9 and
-// snapped to 16:9 on the first resize (user report, 2026-08-28).
-extern "C" void gx_clamp_render_resolution(int *width, int *height)
-{
-	if (*height < DEFAULT_DISPLAY_HEIGHT) *height = DEFAULT_DISPLAY_HEIGHT;
-	*height &= ~1;
-	*width = clampWidthToAspectBand(*width, *height) & ~1;
-}
-
-// One atomic word so a request cannot be read half-updated across the DOM-thread -> worker handoff:
-// high 32 bits = width, low 32 = height, 0 = nothing pending. (A torn read was self-correcting next
-// frame in practice, but the pair is free.)
-static std::atomic<uint64_t> s_pendingRes{0};
-static Bool s_shellLayoutsStale = FALSE;   // the shell screens were built at a resolution other than the current one
-static Int  s_shellStaleShellFrames = 0;   // frames spent waiting for a menu animation to settle before rebuilding
-
-extern "C" EMSCRIPTEN_KEEPALIVE
-void gx_request_render_resolution(int width, int height)
-{
-	if (width <= 0 || height <= 0) return;
-	s_pendingRes.store(((uint64_t)(uint32_t)width << 32) | (uint32_t)height, std::memory_order_relaxed);
-}
-
-// The options popup is cached on the shell (Shell::getOptionsLayout) and built at whatever
-// resolution was current, so any rebuild must drop it -- and put it back if the player had it open
-// (MainMenu.cpp / QuitMenu.cpp open it exactly like this).
-static void gx_dropCachedOptionsLayout(Bool *wasShowing)
-{
-	*wasShowing = FALSE;
-	if (!TheShell) return;
-	WindowLayout *opt = TheShell->getOptionsLayout(FALSE);
-	if (!opt) return;
-	*wasShowing = !opt->isHidden();
-	TheShell->destroyOptionsLayout();
-}
-
-static void gx_reopenOptionsLayout(Bool wasShowing)
-{
-	if (!wasShowing || !TheShell) return;
-	WindowLayout *opt = TheShell->getOptionsLayout(TRUE);
-	if (!opt) return;
-	opt->runInit();
-	opt->hide(FALSE);
-	opt->bringForward();
-}
-
-// InGameUI::recreateControlBar() looks the old bar up under the id "ControlBar.wnd" -- a name no
-// window in that layout carries (its one root is "ControlBar.wnd:ControlBarParent") -- so its
-// deleteInstance() gets a null and the old bar LEAKS. The Options menu gets away with that because
-// the bar is hidden in the shell; mid-match the old bar is showing, HideControlBar() then finds
-// only the NEW root by name, and the player ends up with two HUDs, the stale one floating over the
-// terrain (reproduced 2026-08-28). The generals-powers shortcut bar is a second layout the
-// ControlBar owns and its destructor does not free either; initSpecialPowershortcutBar(nullptr)
-// is the one call that destroys it and stops. winDestroy() unlinks now and frees on the next
-// GameWindowManager::update(), so pointers the outgoing ControlBar still holds stay valid for the
-// rest of this frame -- and recreateControlBar() deletes that object before anything runs again.
-static void gx_destroyStaleControlBar()
-{
-	if (TheControlBar) TheControlBar->initSpecialPowershortcutBar(nullptr);
-	if (!TheWindowManager) return;
-	GameWindow *oldRoot = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("ControlBar.wnd:ControlBarParent"));
-	if (oldRoot) TheWindowManager->winDestroy(oldRoot);
-}
-
-// The replay controls (ReplayControl.wnd) are built once at InGameUI init and only ever hidden or
-// shown afterwards -- GameLogic::startNewGame does not rebuild them -- so after a resolution change
-// they would sit at the old positions for every later replay. InGameUI::recreateReplayControl()
-// (added for this) destroys and rebuilds them; ShowControlBar() then shows the new window when a
-// replay is running.
-static void gx_recreateReplayControls()
-{
-	if (TheInGameUI) TheInGameUI->recreateReplayControl();
-}
-
-// The Options menu's own post-setDisplayMode sequence (OptionsMenu.cpp), minus the things that
-// belong to a human confirming a dropdown choice. Shell context only -- see the header comment.
-static void gx_rebuildShellForResolution()
-{
-	Bool optionsWasShowing = FALSE;
-	gx_dropCachedOptionsLayout(&optionsWasShowing);   // recreateWindowLayouts destroys it anyway; this remembers whether to bring it back
-	if (TheShell) TheShell->recreateWindowLayouts();
-	gx_reopenOptionsLayout(optionsWasShowing);
-	if (TheInGameUI) {
-		gx_destroyStaleControlBar();
-		TheInGameUI->recreateControlBar();
-		gx_recreateReplayControls();
-		TheInGameUI->refreshCustomUiResources();
-	}
-	if (TheTacticalView) {
-		// Matches OptionsMenu.cpp: only the limits/zoom, not the camera position itself, so the
-		// shellmap's scripted camera isn't fought with mid-shot.
-		TheTacticalView->setCameraHeightAboveGroundLimitsToDefault();
-		TheTacticalView->setZoomToMax();
-	}
-}
-
-// QuitMenu.cpp builds the ESC menu (QuitMenu.wnd / QuitNoSave.wnd) on first use and caches it in
-// file statics for the rest of the session, so after a mid-match resolution change it opens at the
-// old geometry (user report: "the esc menu is misplaced"). destroyQuitMenu() drops the cache; the
-// next ESC rebuilds it at the current resolution. Its open/close transition groups are removed
-// first -- they bind window pointers (see gx_shellRebuildSafeNow) and the close animation may still
-// be running if the player dismissed the menu moments before resizing. If the menu is showing, it
-// is reopened so the player sees it move rather than vanish; ToggleQuitMenu() re-pauses the game.
-//
-// destroyQuitMenu() leaves the match PAUSED (ToggleQuitMenu's open path paused it; only its close
-// path and HideQuitMenu unpause), so the reopen below is load-bearing -- and ToggleQuitMenu() has two
-// early returns that skip it: an Options layout on screen (it closes that instead: "quit out of them
-// rather than toggle") and canOpenQuitMenu() == FALSE, which is the case whenever the SDL window has
-// lost focus (TheGameEngine->isActive(); DevTools docked next to the game does exactly that, and
-// docking is itself the resize that brings us here). Either way the player was left with no menu, the
-// game paused and input disabled -- every click dead, the hardware cursor still moving: OPEN-ITEMS
-// §0o, reproduced 2026-09-03 by web-runtime/esc-options-input-test.mjs (scenario B). So: reopen with
-// no Options layout present (gx_rebuildHudForResolution orders it so), and if the menu still did not
-// come back, unpause -- a playable match with no menu beats a frozen one, and ESC reopens the menu.
-static void gx_rebuildQuitMenu()
-{
-	if (!TheInGameUI) return;
-	const Bool wasShowing = TheInGameUI->isQuitMenuVisible();
-	if (TheTransitionHandler) {
-		TheTransitionHandler->remove("QuitFull");
-		TheTransitionHandler->remove("QuitFullBack");
-		TheTransitionHandler->remove("QuitNoSave");
-		TheTransitionHandler->remove("QuitNoSaveBack");
-	}
-	destroyQuitMenu();
-	if (!wasShowing) return;
-	ToggleQuitMenu();
-	if (!TheInGameUI->isQuitMenuVisible()) {
-		fprintf(stderr, "WARNING: gx_rebuildQuitMenu: the ESC menu could not be reopened after the resize (window inactive?); unpausing so the match stays playable\n");
-		if (TheGameLogic && !TheGameLogic->isInMultiplayerGame()) TheGameLogic->setGamePaused(FALSE);
-	}
-}
-
-// Mid-match: rebuild the HUD the way GameLogic::startNewGame sets it up, leave the shell alone.
-static void gx_rebuildHudForResolution()
-{
-	if (TheInGameUI) {
-		gx_destroyStaleControlBar();
-		TheInGameUI->recreateControlBar();        // ends in HideControlBar() -- shown again below, as startNewGame does
-		gx_recreateReplayControls();              // ShowControlBar() below shows them again if this is a replay
-		TheInGameUI->refreshCustomUiResources();
-	}
-	Player *localPlayer = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr;
-	if (TheControlBar && localPlayer) {
-		TheControlBar->setControlBarSchemeByPlayer(localPlayer);
-		TheControlBar->initSpecialPowershortcutBar(localPlayer);
-		TheControlBar->hideCommunicator(FALSE);
-		TheControlBar->markUIDirty();
-	}
-	ShowControlBar(FALSE);
-	// The money label is refreshed by InGameUI only when the amount CHANGES (a function-local
-	// `static lastMoney`), so a freshly built bar would show the layout's "$$$" placeholder until
-	// the next income tick. Seed it the way InGameUI formats it.
-	if (TheWindowManager && TheGameText && TheControlBar) {
-		GameWindow *moneyWin = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("ControlBar.wnd:MoneyDisplay"));
-		Player *viewed = TheControlBar->getCurrentlyViewedPlayer();
-		if (moneyWin && viewed && viewed->getMoney()) {
-			UnicodeString buffer;
-			buffer.format(TheGameText->fetch("GUI:ControlBarMoneyDisplay"), viewed->getMoney()->countMoney());
-			GadgetStaticTextSetText(moneyWin, buffer);
-		}
-	}
-	// Order matters: the ESC menu first, Options (which the player opened FROM it) back on top after.
-	// Reopening Options first made ToggleQuitMenu() close it and return without reopening the ESC
-	// menu -- see gx_rebuildQuitMenu. And Options only comes back if the ESC menu did: an Options
-	// popup over a menu-less, unpaused match would be a stranger state than no popup at all.
-	Bool optionsWasShowing = FALSE;
-	gx_dropCachedOptionsLayout(&optionsWasShowing);   // the ESC menu's Options popup, if it was ever opened this match
-	gx_rebuildQuitMenu();
-	gx_reopenOptionsLayout(optionsWasShowing && TheInGameUI && TheInGameUI->isQuitMenuVisible());
-	if (TheTacticalView) {
-		// Limits only. Never touch zoom or position mid-match: that would yank the player's camera.
-		TheTacticalView->setCameraHeightAboveGroundLimitsToDefault();
-	}
-}
-
-// Nothing to re-derive when the engine resolution is unchanged -- but the canvas backing must still
-// agree with it. SDL resizes the canvas on its own when the canvas ELEMENT is fullscreened
-// (Emscripten_HandleResize fills it to the viewport), and an equal engine resolution must not leave
-// that mismatch in place. A C++ (not extern "C") helper because TheSDL3Window is declared with C++
-// linkage in SDL3GameEngine.h.
-static void gx_syncCanvasBackingTo(Int w, Int h)
-{
-	extern SDL_Window* TheSDL3Window;
-	int cw = 0, ch = 0;
-	if (TheSDL3Window && SDL_GetWindowSize(TheSDL3Window, &cw, &ch) && (cw != w || ch != h))
-		SDL_SetWindowSize(TheSDL3Window, w, h);
-}
-
-static Bool gx_inRealMatch()
-{
-	return TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame();
-}
-
-// When a shell rebuild is safe. The Options menu's own path only ever reaches
-// recreateWindowLayouts() from an idle main menu, and that idleness is load-bearing:
-//   * TheTransitionHandler binds the GameWindow POINTERS of the group it is animating
-//     (TransitionWindow::init) and isFinished() only asks the current group. Rebuild while a
-//     group is mid-flight -- e.g. the menu's own reveal after a mouse move, or the logo fade a
-//     previous rebuild's MainMenuInit just queued -- and the group holds destroyed windows,
-//     never finishes, and every setGroup() after it (the fresh menu's own logo fade included)
-//     sits in the pending slot forever: menu gone, no crash. Reproduced 2026-08-28 by a ⛶ click
-//     (which moves the mouse) followed by a resize.
-//   * In a real match the shell's screens are hidden and MainMenuInit's showShellMap(TRUE) would
-//     tear the match down (see the header comment), so wait for the shell game.
-//   * isInShellGame() specifically, not "no game": in the gap between exitGame and the shell
-//     map loading, showShellMap(TRUE) would post a second MSG_NEW_GAME. The exception is a
-//     configuration with the shell map off, where the menus run over a blank background and no
-//     game ever comes.
-static Bool gx_shellRebuildSafeNow()
-{
-	if (!TheShell || !TheGameLogic || TheShell->getScreenCount() == 0) return FALSE;
-	if (gx_inRealMatch()) return FALSE;
-	if (!TheGameLogic->isInShellGame() && TheGlobalData && TheGlobalData->m_shellMapOn) return FALSE;
-	if (!TheShell->isAnimFinished()) return FALSE;   // wraps TheTransitionHandler->isFinished() plus the shell's own AnimateWindowManager
-	return TRUE;
-}
-
-// Run the deferred shell rebuild as soon as gx_shellRebuildSafeNow() allows -- normally the same
-// frame the resolution changed. A menu animation that never settles must not pin the menus at a
-// stale layout for good, so after ~3 s of waiting in the shell game the transition handler is
-// reset (dropping whatever stuck group it holds) and the rebuild goes ahead.
-static void gx_flushShellRebuildIfDue()
-{
-	if (!s_shellLayoutsStale) return;
-	if (gx_shellRebuildSafeNow()) {
-		s_shellLayoutsStale = FALSE;
-		s_shellStaleShellFrames = 0;
-		gx_rebuildShellForResolution();
-		return;
-	}
-	const Bool waitingOnAnimation = TheShell && TheGameLogic && TheGameLogic->isInShellGame() && TheShell->getScreenCount() > 0 && !gx_inRealMatch();
-	if (!waitingOnAnimation) { s_shellStaleShellFrames = 0; return; }
-	if (++s_shellStaleShellFrames < 180) return;
-	fprintf(stderr, "WARNING: gx_apply_pending_render_resolution: menu animation never settled; resetting TheTransitionHandler to rebuild the shell\n");
-	if (TheTransitionHandler) TheTransitionHandler->reset();
-	s_shellLayoutsStale = FALSE;
-	s_shellStaleShellFrames = 0;
-	gx_rebuildShellForResolution();
-}
-
-extern "C" void gx_apply_pending_render_resolution()
-{
-	gx_flushShellRebuildIfDue();   // a rebuild an earlier frame had to defer (match running, menu animating)
-
-	const uint64_t packed = s_pendingRes.exchange(0, std::memory_order_relaxed);
-	int width = (int)(uint32_t)(packed >> 32);
-	int height = (int)(uint32_t)(packed & 0xffffffffu);
-	if (width == 0 || height == 0 || !TheDisplay) return;
-	gx_clamp_render_resolution(&width, &height);   // the page CSS-scales whatever this yields into the viewport
-	Int w = (Int)width, h = (Int)height;
-	if (w == (Int)TheDisplay->getWidth() && h == (Int)TheDisplay->getHeight()) {
-		gx_syncCanvasBackingTo(w, h);
-		return;
-	}
-	if (!TheDisplay->setDisplayMode(w, h, TheDisplay->getBitDepth(), TRUE)) return;
-
-	if (TheWritableGlobalData) {
-		TheWritableGlobalData->m_xResolution = w;
-		TheWritableGlobalData->m_yResolution = h;
-	}
-	if (TheHeaderTemplateManager) TheHeaderTemplateManager->onResolutionChanged();
-	if (TheMouse) TheMouse->onResolutionChanged();
-
-	// The shell's screens are now built for the wrong resolution either way; the rebuild runs
-	// this very frame when gx_shellRebuildSafeNow() allows, otherwise as soon as it does.
-	s_shellLayoutsStale = TRUE;
-	s_shellStaleShellFrames = 0;
-	if (gx_inRealMatch()) gx_rebuildHudForResolution();
-	gx_flushShellRebuildIfDue();
-}
-#endif
-#endif
-
 // Filtered resolution cache — built once, clamps widths to 4:3..16:9 and deduplicates.
 struct FilteredRes { Int w, h, bits; };
 static std::vector<FilteredRes> s_filteredResolutions;
@@ -1042,7 +553,10 @@ static void buildFilteredResolutions()
 		Int h = resolutions[i].Height;
 		Int bits = resolutions[i].BitDepth;
 		if (nativeH > 0 && h > nativeH) continue;
-		w = clampWidthToAspectBand(w, h);
+		Int minW = h * 4 / 3;
+		Int maxW = h * 16 / 9;
+		if (w < minW) w = minW;
+		if (w > maxW) w = maxW;
 		bool duplicate = false;
 		for (const auto& e : s_filteredResolutions) {
 			if (e.w == w && e.h == h && e.bits == bits) { duplicate = true; break; }
@@ -1088,7 +602,7 @@ Bool W3DDisplay::setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt
 	if (WW3D_ERROR_OK == WW3D::Set_Device_Resolution(xres,yres,bitdepth,windowed,true))
 	{
 		#ifdef SAGE_USE_SDL3
-		SDL3_ApplyWindowModeForRenderConfig(windowed, xres, yres);
+		GeneralsX::Platform::applyWindowMode(windowed != FALSE, static_cast<int>(xres), static_cast<int>(yres));
 		#endif
 		Render2DClass::Set_Screen_Resolution(RectClass(0, 0, xres, yres));
 		Display::setDisplayMode(xres, yres, bitdepth, windowed);
@@ -1142,12 +656,27 @@ void W3DDisplay::setHeight( UnsignedInt height )
 
 }
 
+void W3DDisplay::clearBatchTextureCache()
+{
+	for (Int i = 0; i < m_batchTexCacheCount; ++i)
+	{
+		if (m_batchTexCache[i].texture)
+		{
+			m_batchTexCache[i].texture->Release_Ref();
+			m_batchTexCache[i].texture = nullptr;
+		}
+		m_batchTexCache[i].filename.clear();
+	}
+	m_batchTexCacheCount = 0;
+}
+
 void W3DDisplay::onBeginBatch()
 {
 	m_batchTexture = nullptr;
 	m_batchMode = DRAW_IMAGE_ALPHA;
 	m_batchGrayscale = FALSE;
 	m_batchNeedsInit = TRUE;
+	clearBatchTextureCache();
 
 	if (m_2DRender)
 	{
@@ -1158,6 +687,7 @@ void W3DDisplay::onBeginBatch()
 void W3DDisplay::onEndBatch()
 {
 	REF_PTR_RELEASE(m_batchTexture);
+	clearBatchTextureCache();
 }
 
 void W3DDisplay::onFlush()
@@ -1360,8 +890,14 @@ void W3DDisplay::init()
 
 		// Register SDL3 display size providers for pillarbox before device init
 #ifdef SAGE_USE_SDL3
-		DX8Wrapper::Set_Display_Size_Provider(SDL3_GetNativeDisplaySize, SDL3_GetWindowSizeInPixels);
+		DX8Wrapper::Set_Display_Size_Provider(GeneralsX::Platform::getNativeDisplaySize, GeneralsX::Platform::getWindowSizeInPixels);
 #endif
+
+		// Sync configured graphics driver from Options.ini once GlobalData user-data path is ready.
+		if (!TheGlobalData->getPath_UserData().isEmpty()) {
+			OptionPreferences prefs;
+			GeneralsX::Graphics::setConfiguredGraphicsDriver(prefs.getGraphicsDriver().str());
+		}
 
 		// GeneralsX @bugfix felipebraz 16/02/2026 Add detailed WW3D init logging
 		fprintf(stderr, "DEBUG: About to call WW3D::Init() with ApplicationHWnd=%p\n", ApplicationHWnd);
@@ -1380,18 +916,14 @@ void W3DDisplay::init()
 		fprintf(stderr, "DEBUG: WW3D::Init() returned: %d (%s)\n", ww3d_result, error_name);
 
 		if (ww3d_result != WW3D_ERROR_OK) {
-			fprintf(stderr, "ERROR: WW3D::Init() failed with %s - DirectX8/DXVK initialization error\n", error_name);
+			fprintf(stderr, "ERROR: WW3D::Init() failed with %s - graphics driver (%s) initialization error\n",
+				error_name, GeneralsX::Graphics::getActiveGraphicsDriverName());
 			throw ERROR_INVALID_D3D;	//failed to initialize.  User probably doesn't have DX 8.1
 		}
 
 		// GeneralsX @bugfix felipebraz 16/02/2026 Show window after DirectX8/DXVK initialized
 		#ifdef SAGE_USE_SDL3
-		extern SDL_Window* TheSDL3Window;
-		if (TheSDL3Window) {
-			fprintf(stderr, "DEBUG: Showing SDL3 window after WW3D init...\n");
-			SDL_ShowWindow(TheSDL3Window);
-		}
-		gx::SDL3SplashScreen::dismiss();
+		GeneralsX::Platform::showWindowAndDismissSplash();
 		#endif
 
 		WW3D::Set_Prelit_Mode( WW3D::PRELIT_MODE_LIGHTMAP_MULTI_PASS );
@@ -1492,7 +1024,7 @@ void W3DDisplay::init()
 		WW3D::Set_Texture_Bitdepth(getBitDepth() == 16 ? 16 : 32);
 
 		#ifdef SAGE_USE_SDL3
-		SDL3_ApplyWindowModeForRenderConfig(getWindowed(), getWidth(), getHeight());
+		GeneralsX::Platform::applyWindowMode(getWindowed() != FALSE, static_cast<int>(getWidth()), static_cast<int>(getHeight()));
 		#endif
 
 		//Check if level was never set and default to setting most suitable for system.
@@ -2311,6 +1843,46 @@ void W3DDisplay::drawFPSStats()
 	}
 }
 
+// GeneralsX @feature Mr. Meeseeks 24/12/2026 Release-accessible compact FPS & performance overlay.
+void W3DDisplay::drawFpsOverlay()
+{
+	if (!m_fpsOverlayString)
+	{
+		GameFont *font = TheFontLibrary->getFont("Arial", 10, TRUE);
+		if (!font)
+		{
+			font = TheFontLibrary->getFont("FixedSys", 8, FALSE);
+		}
+		m_fpsOverlayString = TheDisplayStringManager->newDisplayString();
+		if (!m_fpsOverlayString)
+		{
+			return;
+		}
+		if (font)
+		{
+			m_fpsOverlayString->setFont(font);
+		}
+		m_lastFpsOverlayUpdateMs = 0;
+	}
+
+	const UnsignedInt nowMs = timeGetTime();
+	if (m_lastFpsOverlayUpdateMs == 0 || (nowMs - m_lastFpsOverlayUpdateMs) >= 500U)
+	{
+		m_lastFpsOverlayUpdateMs = nowMs;
+		const Real avgFps = getAverageFPS();
+		const Real low1Fps = getLow1PercentFPS();
+		const Real frameMs = (avgFps > 0.01f) ? (1000.0f / avgFps) : 0.0f;
+		const Int drawCalls = Debug_Statistics::Get_Draw_Calls();
+		UnicodeString text;
+		text.format(L"FPS: %.1f (1%% low: %.1f) | %.1f ms | Draws: %d", avgFps, low1Fps, frameMs, drawCalls);
+		m_fpsOverlayString->setText(text);
+	}
+
+	const Color textColor = GameMakeColor(255, 255, 255, 255);
+	const Color dropColor = GameMakeColor(0, 0, 0, 255);
+	m_fpsOverlayString->draw(8, 8, textColor, dropColor);
+}
+
 
 //=============================================================================
 void StatDebugDisplay( DebugDisplayInterface *, void *, FILE *fp )
@@ -2507,6 +2079,8 @@ void W3DDisplay::step()
 void W3DDisplay::draw()
 {
 	//USE_PERF_TIMER(W3DDisplay_draw)
+	PROFILER_SECTION_NAME("W3DDisplay::draw");
+	GeneralsX::Diagnostics::PerfStats::ScopedTimer perfRenderTimer(GeneralsX::Diagnostics::PerfStats::addRenderUs);
 
 	// GeneralsX @feature xxorza 15/04/2026 Process deferred window resize for pillarbox
 	DX8Wrapper::Pillarbox_Process_Resize();
@@ -2515,6 +2089,18 @@ void W3DDisplay::draw()
 	if (ApplicationHWnd && ::IsIconic(ApplicationHWnd)) {
 		return;
 	}
+#ifdef SAGE_USE_SDL3
+	// GeneralsX @bugfix khiziresmars 20/12/2026 IsIconic() is a stub off Windows. Skip drawing a frame nobody
+	// sees: the window is minimized, hidden or fully occluded (macOS reports a window sent to the Dock as
+	// occluded rather than minimized), or the graphics driver cannot present (zero-size drawable).
+	// GeneralsX @bugfix fbraz3 22/12/2026 Query visibility via PlatformWindow facade to avoid requiring SDL3 headers here.
+	if (ApplicationHWnd && !GeneralsX::Platform::isWindowVisible()) {
+		return;
+	}
+	if (!GeneralsX::Graphics::canSubmitFrame()) {
+		return;
+	}
+#endif
 
 	if (TheGlobalData->m_headless)
 		return;
@@ -2663,7 +2249,10 @@ AGAIN:
 
 			// GeneralsX @feature fbraz3 08/10/2026 Update water render target for all water types (Reforged pattern)
 			if (TheWaterRenderObj)
+			{
+				GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfWaterTimer(&GeneralsX::Diagnostics::PerfStats::addWaterNs);
 				TheWaterRenderObj->updateRenderTargetTextures(primaryW3DView->get3DCamera());	//do a render into each texture
+			}
 
 			//Can't render into textures while rendering to screen so these textures need to be updated
 			//before we enter main rendering loop.
@@ -2691,8 +2280,10 @@ AGAIN:
     #endif
 		{
 			//USE_PERF_TIMER(BigAssRenderLoop)
+			// GeneralsX @performance Mr. Meeseeks 24/12/2026 Skip backbuffer color+Z clear when post-processing redirects and clears m_sceneSurface immediately.
+			const Bool postProcessWillRun = (TheGlobalData->m_loadScreenRender == FALSE) && TheW3DPostProcess && TheW3DPostProcess->willActivate();
 			static Bool couldRender = true;
-			if ((TheGlobalData->m_breakTheMovie == FALSE) && (TheGlobalData->m_disableRender == false) && WW3D::Begin_Render( true, true, Vector3( 0.0f, 0.0f, 0.0f ), TheWaterTransparency->m_minWaterOpacity ) == WW3D_ERROR_OK)
+			if ((TheGlobalData->m_breakTheMovie == FALSE) && (TheGlobalData->m_disableRender == false) && WW3D::Begin_Render( !postProcessWillRun, !postProcessWillRun, Vector3( 0.0f, 0.0f, 0.0f ), TheWaterTransparency->m_minWaterOpacity ) == WW3D_ERROR_OK)
 			{
 
 				if(TheGlobalData->m_loadScreenRender == TRUE)
@@ -2709,9 +2300,14 @@ AGAIN:
 					Debug_Statistics::Record_DX8_Polys_And_Vertices(numRenderTargetPolygons,numRenderTargetVertices,ShaderClass::_PresetOpaqueShader);
 
 				// GeneralsX @feature fbraz3 08/10/2026 Redirect 3D world rendering to post-processing pipeline
+				Bool postProcessActive = FALSE;
 				if (TheW3DPostProcess)
 				{
-					TheW3DPostProcess->beginScene();
+					postProcessActive = TheW3DPostProcess->beginScene();
+				}
+				if (postProcessWillRun && !postProcessActive)
+				{
+					DX8Wrapper::Clear(true, true, Vector3(0.0f, 0.0f, 0.0f), TheWaterTransparency->m_minWaterOpacity);
 				}
 
 				// draw all views of the world
@@ -2720,8 +2316,18 @@ AGAIN:
 				// GeneralsX @feature fbraz3 08/10/2026 Apply bloom, HDR tone curve, and FXAA before UI drawing
 				if (TheW3DPostProcess)
 				{
+					GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfPpTimer(&GeneralsX::Diagnostics::PerfStats::addPostProcNs);
 					TheW3DPostProcess->endSceneAndApply();
 				}
+
+				// GeneralsX @performance Mr. Meeseeks 24/12/2026 Set identity 2D transforms once before UI rendering so Render2DClass avoids per-widget 3D<->2D matrix ping-pong.
+				Matrix4x4 savedUiView, savedUiProj;
+				Renderer::Get_Transform(RenderTransform_View, savedUiView);
+				Renderer::Get_Transform(RenderTransform_Projection, savedUiProj);
+				const Matrix4x4 uiIdentity(true);
+				Renderer::Set_World_Identity();
+				Renderer::Set_View_Identity();
+				Renderer::Set_Transform(RenderTransform_Projection, uiIdentity);
 
 				// GeneralsX @feature ClaudeCode 22/11/2026 Menus are laid out in the centred UI layout rect on displays wider
 				// than 16:9. Cover the shell map on both sides of that rect so the menu sits between black bars.
@@ -2737,13 +2343,16 @@ AGAIN:
 				}
 
 				// draw the user interface
-				TheInGameUI->DRAW();
+				{
+					GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfUiTimer(&GeneralsX::Diagnostics::PerfStats::addUi2dNs);
+					TheInGameUI->DRAW();
 
-				// end of video example code
+					// end of video example code
 
-				// draw the mouse
-				if( TheMouse )
-					TheMouse->DRAW();
+					// draw the mouse
+					if( TheMouse )
+						TheMouse->DRAW();
+				}
 
 				if ( m_videoStream && m_videoBuffer )
 				{
@@ -2790,36 +2399,15 @@ AGAIN:
 					drawCurrentDebugDisplay();
 				}
 
+				if (TheGlobalData && TheGlobalData->m_showFPS && m_debugDisplayCallback != StatDebugDisplay)
+				{
+					drawFpsOverlay();
+				}
+
 #if defined(RTS_DEBUG)
 				if (TheGlobalData->m_benchmarkTimer > 0)
 				{
 					drawFPSStats();
-				}
-#endif
-
-#ifdef __EMSCRIPTEN__
-				// Always-on FPS readout on the web (drawFPSStats is RTS_DEBUG-only, and the
-				// Release build the user runs has no debug stat display). Self-contained so it
-				// works without the debug-display plumbing. Top-left, yellow with a black drop.
-				// Only when the HUD's own render-fps display (InGameUI::drawRenderFps, on by default
-				// via RenderFpsFontSize) is off: both sat at the top-left corner and the two counters
-				// drew over each other -- "64 [30] 15:47:29" with a bigger "FPS 67" across it
-				// (screenshot, 2026-08-28). One fps readout is enough; the HUD one also shows the cap.
-				if (TheGlobalData->m_renderFpsFontSize <= 0)
-				{
-					static DisplayString *s_fps = nullptr;
-					if (s_fps == nullptr)
-					{
-						s_fps = TheDisplayStringManager->newDisplayString();
-						if (s_fps) s_fps->setFont( TheFontLibrary->getFont( "Arial", 12, TRUE ) );
-					}
-					if (s_fps)
-					{
-						UnicodeString u;
-						u.format( L"FPS %d", (Int)(m_averageFPS + 0.5f) );
-						s_fps->setText( u );
-						s_fps->draw( 6, 6, GameMakeColor(255,255,0,255), GameMakeColor(0,0,0,255) );
-					}
 				}
 #endif
 
@@ -2843,6 +2431,8 @@ AGAIN:
 				}
 #endif
 				// render is all done!
+				Renderer::Set_Transform(RenderTransform_View, savedUiView);
+				Renderer::Set_Transform(RenderTransform_Projection, savedUiProj);
 				WW3D::End_Render();
 			}
 			else
@@ -3525,11 +3115,47 @@ void W3DDisplay::drawImage( const Image *image, Int startX, Int startY,
 
 	const Region2D *uv = image->getUV();
 
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Cache UI texture lookups within a single 2D batch
 	TextureClass *tex = nullptr;
+	Bool releaseTexAfterDraw = FALSE;
 	if (BitIsSet(image->getStatus(), IMAGE_STATUS_RAW_TEXTURE))
+	{
 		tex = (TextureClass *)(image->getRawTextureData());
+	}
+	else if (m_isBatching)
+	{
+		const AsciiString texFilename = image->getFilename();
+		for (Int i = 0; i < m_batchTexCacheCount; ++i)
+		{
+			if (m_batchTexCache[i].filename == texFilename)
+			{
+				tex = m_batchTexCache[i].texture;
+				break;
+			}
+		}
+		if (!tex)
+		{
+			tex = WW3DAssetManager::Get_Instance()->Get_Texture(texFilename.str(), MIP_LEVELS_1);
+			if (tex)
+			{
+				if (m_batchTexCacheCount < MAX_BATCH_TEXTURE_CACHE)
+				{
+					m_batchTexCache[m_batchTexCacheCount].filename = texFilename;
+					m_batchTexCache[m_batchTexCacheCount].texture = tex;
+					++m_batchTexCacheCount;
+				}
+				else
+				{
+					releaseTexAfterDraw = TRUE;
+				}
+			}
+		}
+	}
 	else
+	{
 		tex = WW3DAssetManager::Get_Instance()->Get_Texture(image->getFilename().str(), MIP_LEVELS_1);
+		releaseTexAfterDraw = (tex != nullptr);
+	}
 
 	Bool grayscale = (mode == DRAW_IMAGE_GRAYSCALE);
 	setup2DRenderState(tex, mode, grayscale);
@@ -3553,11 +3179,10 @@ void W3DDisplay::drawImage( const Image *image, Int startX, Int startY,
 				//	Clip the polygons to the specified area
 				//
 
-				// GeneralsX @bugfix BenderAI 13/02/2026 Use MAX/MIN macros (cross-platform, defined in BaseTypeCore.h)
-				clipped_rect.Left		= MAX (screen_rect.Left, m_clipRegion.lo.x);
-				clipped_rect.Right	= MIN (screen_rect.Right, m_clipRegion.hi.x);
-				clipped_rect.Top		= MAX (screen_rect.Top, m_clipRegion.lo.y);
-				clipped_rect.Bottom	= MIN (screen_rect.Bottom, m_clipRegion.hi.y);
+				clipped_rect.Left		= std::max<float> (m_clipRegion.lo.x, screen_rect.Left);
+				clipped_rect.Right	= std::min<float> (m_clipRegion.hi.x, screen_rect.Right);
+				clipped_rect.Top		= std::max<float> (m_clipRegion.lo.y, screen_rect.Top);
+				clipped_rect.Bottom	= std::min<float> (m_clipRegion.hi.y, screen_rect.Bottom);
 
 				//
 				//	Clip the texture to the specified area
@@ -3583,11 +3208,10 @@ void W3DDisplay::drawImage( const Image *image, Int startX, Int startY,
 				//	Clip the polygons to the specified area
 				//
 
-				// GeneralsX @bugfix BenderAI 13/02/2026 Use MAX/MIN macros (cross-platform, defined in BaseTypeCore.h)
-				clipped_rect.Left		= MAX (screen_rect.Left, m_clipRegion.lo.x);
-				clipped_rect.Right	= MIN (screen_rect.Right, m_clipRegion.hi.x);
-				clipped_rect.Top		= MAX (screen_rect.Top, m_clipRegion.lo.y);
-				clipped_rect.Bottom	= MIN (screen_rect.Bottom, m_clipRegion.hi.y);
+				clipped_rect.Left		= std::max<float> (m_clipRegion.lo.x, screen_rect.Left);
+				clipped_rect.Right	= std::min<float> (m_clipRegion.hi.x, screen_rect.Right);
+				clipped_rect.Top		= std::max<float> (m_clipRegion.lo.y, screen_rect.Top);
+				clipped_rect.Bottom	= std::min<float> (m_clipRegion.hi.y, screen_rect.Bottom);
 
 				//
 				//	Clip the texture to the specified area
@@ -3653,7 +3277,7 @@ void W3DDisplay::drawImage( const Image *image, Int startX, Int startY,
 		}
 	}
 
-	if (tex != nullptr && !BitIsSet(image->getStatus(), IMAGE_STATUS_RAW_TEXTURE))
+	if (releaseTexAfterDraw && tex != nullptr)
 	{
 		tex->Release_Ref();
 	}

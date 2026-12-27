@@ -98,6 +98,14 @@ class IndexBufferClass;
 class DynamicIBAccessClass;
 class TextureClass;
 class ZTextureClass;
+
+namespace GeneralsX
+{
+namespace Graphics
+{
+struct BillboardInstance;
+}
+}
 class LightClass;
 class SurfaceClass;
 class DX8Caps;
@@ -279,6 +287,14 @@ class DX8Wrapper
 		unsigned short polygon_count,
 		unsigned short min_vertex_index=0,
 		unsigned short vertex_count=0);
+	static bool Draw_Instanced(
+		unsigned primitive_type,
+		unsigned short start_index,
+		unsigned short polygon_count,
+		unsigned short min_vertex_index,
+		unsigned short vertex_count,
+		const Matrix3D *transforms,
+		unsigned int instance_count);
 
 public:
 #ifdef EXTENDED_STATS
@@ -393,6 +409,29 @@ public:
 		unsigned short index_count,
 		unsigned short min_vertex_index,
 		unsigned short vertex_count);
+	static bool Supports_Gpu_Instancing();
+	static bool Draw_Triangles_Instanced(
+		unsigned short start_index,
+		unsigned short polygon_count,
+		unsigned short min_vertex_index,
+		unsigned short vertex_count,
+		const Matrix3D *transforms,
+		unsigned int instance_count);
+	static bool Draw_Strip_Instanced(
+		unsigned short start_index,
+		unsigned short polygon_count,
+		unsigned short min_vertex_index,
+		unsigned short vertex_count,
+		const Matrix3D *transforms,
+		unsigned int instance_count);
+	static bool Supports_Gpu_Billboard_Instancing();
+	// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Return submitted count so partial chunk failures fall back without double-drawing.
+	static unsigned int Draw_Billboards_Instanced(
+		const GeneralsX::Graphics::BillboardInstance *billboards,
+		unsigned int count);
+	static void Draw_Billboards_Fallback(
+		const GeneralsX::Graphics::BillboardInstance *billboards,
+		unsigned int count);
 
 	/*
 	** Resources
@@ -566,13 +605,6 @@ public:
 
 	static IDirect3DDevice8* _Get_D3D_Device8() { return D3DDevice; }
 	static IDirect3D8* _Get_D3D8() { return D3DInterface; }
-	// GeneralsX @feature Copilot 25/11/2026 Static d3d8to9 backend override for Win64
-	typedef IDirect3D8 *(WINAPI *Direct3DCreate8Fn)(UINT sdkVersion);
-	static void Set_Direct3DCreate8_Override(Direct3DCreate8Fn fn, const char *reason) { Create8Override = fn; Create8OverrideReason = reason; }
-	static bool Is_Compat_D3D9() { return Create8Override != nullptr; }
-	static const char *Compat_D3D9_Reason() { return Create8OverrideReason != nullptr ? Create8OverrideReason : ""; }
-	static Direct3DCreate8Fn Create8Override;
-	static const char *Create8OverrideReason;
 	/// Returns the display format - added by TR for video playback - not part of W3D
 	static WW3DFormat	getBackBufferFormat();
 	static bool Reset_Device(bool reload_assets=true);

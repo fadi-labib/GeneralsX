@@ -33,6 +33,7 @@
 #include "GameNetwork/NetworkDefs.h"
 #include "GameNetwork/LANPlayer.h"
 #include "GameNetwork/LANGameInfo.h"
+#include "GameNetwork/LANDiscoveryPeers.h"
 
 //static const Int g_lanPlayerNameLength = 20;
 static const Int g_lanPlayerNameLength = 12; // reduced length because of game option length
@@ -184,11 +185,8 @@ struct LANMessage
 		// GeneralsX @feature Codex 22/11/2026 Older hosts must never allocate a slot for a 60 Hz client.
 		MSG_REQUEST_JOIN_60HZ,
 	} messageType;
-#ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
-	static constexpr Type localJoinRequest = MSG_REQUEST_JOIN_60HZ;
-#else
-	static constexpr Type localJoinRequest = MSG_REQUEST_JOIN;
-#endif
+	// GeneralsX @feature Captain97r 12/12/2026 Join with the opcode understood by the advertised host.
+	static Type joinRequest(Int rate) { return rate == 60 ? MSG_REQUEST_JOIN_60HZ : MSG_REQUEST_JOIN; }
 
 	WideCharWindows name[g_lanPlayerNameLength+1]; ///< My name, for convenience
 	char userName[g_lanLoginNameLength+1];	///< login name, for convenience
@@ -284,23 +282,22 @@ struct LANMessage
 		static_assert(ARRAY_SIZE(GameOptions.options) > m_lanMaxOptionsLength, "GameOptions.options buffer must be larger than m_lanMaxOptionsLength");
 
 	};
-#ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
-	// The legacy packet prefix remains intact so older clients can discover the host and receive a join denial.
+	// GeneralsX @feature Captain97r 12/12/2026 The existing 30 Hz packet ends before the 60 Hz profile.
 #if RTS_ZEROHOUR
-	// GeneralsX @feature Captain97r 26/11/2026 Identify the edition and its deterministic simulation rules.
 	static constexpr uint32_t native60Profile = 0x5A483605;
 #else
 	static constexpr uint32_t native60Profile = 0x474E3604;
 #endif
 	uint32_t simulationProfile;
-#endif
-	Bool matchesSimulationProfile(Int length) const
+
+	static constexpr Int legacySize() { return sizeof(LANMessage) - sizeof(uint32_t); }
+	Int wireSize() const { return simulationProfile ? sizeof(LANMessage) : legacySize(); }
+	void setSimulationRate(Int rate) { simulationProfile = rate == 60 ? native60Profile : 0; }
+	Int advertisedSimulationRate(Int length) const
 	{
-#ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
-		return length == sizeof(*this) && simulationProfile == native60Profile;
-#else
-		return length == sizeof(*this);
-#endif
+		if (length == legacySize())
+			return BaseFps;
+		return length == sizeof(LANMessage) && simulationProfile == native60Profile ? 60 : 0;
 	}
 };
 #pragma pack(pop)
@@ -398,6 +395,10 @@ protected:
 	UnsignedInt					m_gameStartTime;
 	Int									m_gameStartSeconds;
 
+	// GeneralsX @feature Captain97r 12/12/2026 Bind replies to the selected room even if discovery refreshes the list.
+	UnicodeString m_joinName;
+	UnsignedInt m_joinHost = 0;
+	Int m_joinRate = 0;
 	PendingActionType		m_pendingAction;	///< What action are we performing?
 	UnsignedInt					m_expiration;						///< When should we give up on our action?
 	UnsignedInt					m_actionTimeout;
@@ -421,8 +422,16 @@ protected:
 
 	Bool								m_isActive;			///< is the game currently active?
 
+	// GeneralsX @feature sam27697 20/12/2026 Peers that receive lobby traffic by unicast, for tunnels without broadcast (issue #432).
+	LANDiscoveryPeers		m_discoveryPeers;			///< Configured unicast destinations for lobby discovery
+	UnsignedInt					m_lastPeerProbeTime;	///< When we last asked the discovery peers for their location, in ms
+
 protected:
 	void sendMessage(LANMessage *msg, UnsignedInt ip = 0); // Convenience function
+	// GeneralsX @feature sam27697 20/12/2026 Unicast delivery of lobby traffic to the configured discovery peers (issue #432).
+	void loadDiscoveryPeers();																	///< Read the discovery peer list from the user options
+	void sendToDiscoveryPeers(LANMessage *msg, UnsignedInt skipIP);	///< Send msg to every discovery peer except skipIP and ourselves
+	void probeDiscoveryPeers();																	///< Ask every discovery peer where it is
 	void removePlayer(LANPlayer *player);
 	void removeGame(LANGameInfo *game);
 	void addPlayer(LANPlayer *player);
@@ -431,11 +440,11 @@ protected:
 
 	// Functions to handle incoming messages -----------------------------------
 	void handleRequestLocations( LANMessage *msg, UnsignedInt senderIP );
-	void handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Bool compatibleSimulation );
+	void handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Int simulationRate );
 	void handleLobbyAnnounce( LANMessage *msg, UnsignedInt senderIP );
 	void handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP );
-	void handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool compatibleSimulation );
-	void handleJoinAccept( LANMessage *msg, UnsignedInt senderIP );
+	void handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simulationRate );
+	void handleJoinAccept( LANMessage *msg, UnsignedInt senderIP, Int simulationRate );
 	void handleJoinDeny( LANMessage *msg, UnsignedInt senderIP );
 	void handleRequestGameLeave( LANMessage *msg, UnsignedInt senderIP );
 	void handleRequestLobbyLeave( LANMessage *msg, UnsignedInt senderIP );

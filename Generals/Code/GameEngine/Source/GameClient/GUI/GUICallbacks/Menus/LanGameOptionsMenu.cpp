@@ -56,6 +56,7 @@
 #include "Common/MultiplayerSettings.h"
 #include "GameClient/GameText.h"
 #include "GameNetwork/GUIUtil.h"
+#include "GeneralsX/AI/AIStrategyRegistry.h"
 #include "GameNetwork/LobbyTooltips.h"
 
 
@@ -674,8 +675,7 @@ void InitLanGameGadgets()
 			GadgetComboBoxSetItemData(comboBoxPlayer[i], 3, (void *)SLOT_MED_AI);
 			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:HardAI"),white);
 			GadgetComboBoxSetItemData(comboBoxPlayer[i], 4, (void *)SLOT_BRUTAL_AI);
-			GadgetComboBoxAddEntry(comboBoxPlayer[i],UnicodeString(L"Maverick Army"),white);
-			GadgetComboBoxSetItemData(comboBoxPlayer[i], 5, (void *)SLOT_MAVERICK_AI);
+			GeneralsX::AI::populateAIStrategyComboBox(comboBoxPlayer[i], white, GeneralsX::AI::AIGameMode::LAN);
 			GadgetComboBoxSetSelectedPos(comboBoxPlayer[i],0);
 		}
 		/*
@@ -838,6 +838,9 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
 		{
 			ipStr.format(L"IP: %d.%d.%d.%d", PRINTF_IP_AS_4_INTS(localIP));
 		}
+		// GeneralsX @feature Captain97r 12/12/2026 Show the host's clock alongside the local address, including Direct Connect.
+		if (LANGameInfo *room = TheLAN->GetMyGame())
+			ipStr.concat(room->getSimulationRate() == 60 ? L"  [60 Hz]" : L"  [30 Hz]");
 		GadgetStaticTextSetText(staticLocalIP, ipStr);
 	}
 	Int start = 0;

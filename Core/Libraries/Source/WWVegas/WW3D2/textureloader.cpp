@@ -511,8 +511,8 @@ IDirect3DTexture8* TextureLoader::Load_Thumbnail(const StringClass& filename, co
 		src_surface=(unsigned char*)locked_rects[level+1].pBits;
 		src_pitch=locked_rects[level+1].Pitch;
 		// GeneralsX @bugfix Copilot 24/08/2026 Keep rectangular mip dimensions at one texel while generating the remaining axis.
-		width=max(width>>1,1u);
-		height=max(height>>1,1u);
+		width=std::max(width>>1,1u);
+		height=std::max(height>>1,1u);
 	}
 
 	// Unlock all surfaces
@@ -844,6 +844,22 @@ void TextureLoader::Flush_Pending_Load_Tasks()
 			done = _BackgroundQueue.Is_Empty() && _ForegroundQueue.Is_Empty();
 		}
 
+		// GeneralsX @bugfix fbraz 14/12/2026 On POSIX/macOS (_UNIX), ThreadClass::Execute() is a no-op so _TextureLoadThread is not running; drain _BackgroundQueue synchronously to avoid an infinite loop.
+		if (!_TextureLoadThread.Is_Running()) {
+			for (;;) {
+				TextureLoadTaskClass *task = nullptr;
+				{
+					FastCriticalSectionClass::LockClass background_lock(_BackgroundCriticalSection);
+					task = _BackgroundQueue.Pop_Front();
+				}
+				if (task == nullptr) {
+					break;
+				}
+				task->Load();
+				_ForegroundQueue.Push_Back(task);
+			}
+		}
+
 		// exit loop if no entries in list
 		if (done) {
 			break;
@@ -859,6 +875,8 @@ void TextureLoader::Flush_Pending_Load_Tasks()
 #ifdef _WIN32
 #include <mmsystem.h>
 #endif
+
+#include <Utility/algorithm_adapter.h>
 #define UPDATE_NETWORK 											\
 	if (network_callback) {                            \
 		unsigned long time2 = timeGetTime();            \
@@ -970,7 +988,13 @@ void TextureLoader::Begin_Load_And_Queue(TextureLoadTaskClass *task)
 		// without actually listing the reasons. I suspect
 		// it has something to do with visually important textures,
 		// like those in the foreground, starting their load last.
-		_BackgroundQueue.Push_Front(task);
+		// GeneralsX @bugfix fbraz 14/12/2026 Load synchronously when the background loader thread is not running (e.g. POSIX/_UNIX) instead of leaving tasks stranded in _BackgroundQueue.
+		if (_TextureLoadThread.Is_Running()) {
+			_BackgroundQueue.Push_Front(task);
+		} else {
+			task->Load();
+			_ForegroundQueue.Push_Back(task);
+		}
 	} else {
 		// unable to load.
 		if (task->Peek_Texture() != nullptr)
@@ -1367,7 +1391,7 @@ static unsigned Get_Requested_Reduction(unsigned width, unsigned height, unsigne
 	unsigned reqReduction = WW3D::Get_Texture_Reduction();
 
 	// Leave only the lowest level
-	if (reqReduction >= max(mip_count, 1u))
+	if (reqReduction >= std::max(1u, mip_count))
 		reqReduction = mip_count-1;
 
 	// Clamp reduction
@@ -1506,8 +1530,8 @@ static void Apply_Dim_Reduction(unsigned& width, unsigned& height, unsigned& red
 
 	for (unsigned r = reduction; r < mip_count; ++r)
 	{
-		unsigned w = max(width >> r, MinTextureDim);
-		unsigned h = max(height >> r, MinTextureDim);
+		unsigned w = std::max(MinTextureDim, width >> r);
+		unsigned h = std::max(MinTextureDim, height >> r);
 		unsigned tmp_w = w;
 		unsigned tmp_h = h;
 
@@ -1529,9 +1553,9 @@ static void Apply_Dim_Reduction_With_Depth(unsigned& width, unsigned& height, un
 {
 	for (unsigned r = reduction; r < mip_count; ++r)
 	{
-		unsigned w = max(width >> r, MinTextureDim);
-		unsigned h = max(height >> r, MinTextureDim);
-		unsigned d = max(depth >> r, MinTextureDepth);
+		unsigned w = std::max(MinTextureDim, width >> r);
+		unsigned h = std::max(MinTextureDim, height >> r);
+		unsigned d = std::max(MinTextureDepth, depth >> r);
 		unsigned tmp_w = w;
 		unsigned tmp_h = h;
 		unsigned tmp_d = d;
@@ -1905,10 +1929,10 @@ bool TextureLoadTaskClass::Load_Uncompressed_Mipmap()
 			true,
 			hsv_shift);
 
-			width=max(width>>1,1u);
-			height=max(height>>1,1u);
-			src_width=max(src_width>>1,1u);
-			src_height=max(src_height>>1,1u);
+			width=std::max(width>>1,1u);
+			height=std::max(height>>1,1u);
+			src_width=std::max(src_width>>1,1u);
+			src_height=std::max(src_height>>1,1u);
 		}
 		delete [] destination_surface;
 	}
@@ -1937,10 +1961,10 @@ bool TextureLoadTaskClass::Load_Uncompressed_Mipmap()
 		}
 
 		// GeneralsX @bugfix Copilot 24/08/2026 Continue generated rectangular mip chains along their remaining non-unit axis.
-		width=max(width>>1,1u);
-		height=max(height>>1,1u);
-		src_width=max(src_width>>1,1u);
-		src_height=max(src_height>>1,1u);
+		width=std::max(width>>1,1u);
+		height=std::max(height>>1,1u);
+		src_width=std::max(src_width>>1,1u);
+		src_height=std::max(src_height>>1,1u);
 	}
 
 	delete[] converted_surface;
@@ -2620,7 +2644,7 @@ bool VolumeTextureLoadTaskClass::Load_Compressed_Mipmap()
 
 		width >>= 1;
 		height >>= 1;
-		depth = max(depth >> 1, MinTextureDepth);
+		depth = std::max(MinTextureDepth, depth >> 1);
 	}
 
 	return true;

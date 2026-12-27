@@ -26,15 +26,6 @@
             }
         },
         {
-            "name": "vc6-profile",
-            "displayName": "Windows 32bit VC6 Profile",
-            "hidden": false,
-            "inherits": "vc6",
-            "cacheVariables": {
-                "RTS_BUILD_OPTION_PROFILE": "ON"
-            }
-        },
-        {
             "name": "vc6-debug",
             "displayName": "Windows 32bit VC6 Debug",
             "hidden": false,
@@ -111,7 +102,6 @@
             "inherits": "win32",
             "displayName": "Windows 32bit Profile",
             "cacheVariables": {
-                "RTS_BUILD_OPTION_PROFILE": "ON",
                 "RTS_BUILD_OPTION_PROFILE_TRACY": "ON"
             }
         },
@@ -146,7 +136,7 @@
             "inherits": "win32-vcpkg",
             "displayName": "Windows 32bit VCPKG Profile",
             "cacheVariables": {
-                "RTS_BUILD_OPTION_PROFILE": "ON"
+                "RTS_BUILD_OPTION_PROFILE_TRACY": "ON"
             }
         },
         {
@@ -179,6 +169,7 @@
                 "SAGE_USE_NGMP": "ON",
                 "SAGE_UPDATE_CHECK": "ON",
                 "RTS_BUILD_OPTION_FFMPEG": "ON",
+                "RTS_BUILD_OPTION_LTO": "ON",
                 "RTS_BUILD_OPTION_SAGE_PATCH": "OFF",
                 "RTS_BUILD_CORE_TOOLS": "OFF",
                 "RTS_BUILD_ZEROHOUR_TOOLS": "OFF",
@@ -200,6 +191,16 @@
             "description": "Windows 64-bit native debug build.",
             "cacheVariables": {
                 "RTS_BUILD_OPTION_DEBUG": "ON"
+            }
+        },
+        {
+            "name": "win64-profile",
+            "inherits": "win64",
+            "hidden": false,
+            "displayName": "Windows 64bit Tracy Profile",
+            "description": "Windows 64-bit native build with Tracy profiling enabled.",
+            "cacheVariables": {
+                "RTS_BUILD_OPTION_PROFILE_TRACY": "ON"
             }
         },
         {
@@ -236,7 +237,7 @@
             "hidden": false,
             "inherits": "mingw-w64-i686",
             "cacheVariables": {
-                "RTS_BUILD_OPTION_PROFILE": "ON"
+                "RTS_BUILD_OPTION_PROFILE_TRACY": "ON"
             }
         },
         {
@@ -256,7 +257,18 @@
                 "SAGE_USE_GLM": "ON",
                 "SAGE_UPDATE_CHECK": "ON",
                 "RTS_CRASHDUMP_ENABLE": "OFF",
-                "RTS_BUILD_OPTION_FFMPEG": "ON"
+                "RTS_BUILD_OPTION_FFMPEG": "ON",
+                "RTS_BUILD_OPTION_LTO": "ON"
+            }
+        },
+        {
+            "name": "linux64-profile",
+            "displayName": "Linux 64-bit Tracy Profile",
+            "inherits": "linux64-deploy",
+            "hidden": false,
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "RTS_BUILD_OPTION_PROFILE_TRACY": "ON"
             }
         },
         {
@@ -301,12 +313,24 @@
                 "SAGE_UPDATE_CHECK": "ON",
                 "RTS_CRASHDUMP_ENABLE": "OFF",
                 "RTS_BUILD_OPTION_FFMPEG": "ON",
-                "RTS_BUILD_OPTION_SAGE_PATCH": "ON"
+                "RTS_BUILD_OPTION_SAGE_PATCH": "ON",
+                "RTS_BUILD_OPTION_LTO": "ON"
             },
             "environment": {
                 "PKG_CONFIG_PATH": "/opt/homebrew/lib/pkgconfig"
             },
             "description": "Phase 5 macOS port: arm64 native (Apple Silicon) with MoltenVK for graphics, SDL3 for windowing, MiniAudio for audio."
+        },
+        {
+            "name": "macos-profile",
+            "displayName": "macOS arm64 Tracy Profile",
+            "inherits": "macos-vulkan",
+            "hidden": false,
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "RTS_BUILD_OPTION_PROFILE_TRACY": "ON"
+            },
+            "description": "macOS arm64 native build with Tracy profiling enabled."
         },
         {
             "name": "macos-openal",
@@ -380,6 +404,19 @@
                 "RTS_BUILD_OPTION_SAGE_PATCH": "OFF"
             },
             "description": "Build Zero Hour for Chrome with WebAssembly and WebGPU."
+        },
+        {
+            "name": "webgl2",
+            "displayName": "Browser WebAssembly + WebGL2",
+            "inherits": "webgpu",
+            "hidden": false,
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "SAGE_USE_WEBGPU": "OFF",
+                "SAGE_GFX_WEBGPU": "OFF",
+                "SAGE_GFX_WEBGL2": "ON"
+            },
+            "description": "Build Zero Hour for browsers with WebAssembly and WebGL2 (OpenGL ES 3.0)."
         }
     ],
     "buildPresets": [
@@ -388,12 +425,6 @@
             "configurePreset": "vc6",
             "displayName": "Build Windows 32bit VC6 Release",
             "description": "Build Windows 32bit VC6 Release"
-        },
-        {
-            "name": "vc6-profile",
-            "configurePreset": "vc6-profile",
-            "displayName": "Build Windows 32bit VC6 Profile",
-            "description": "Build Windows 32bit VC6 Profile"
         },
         {
             "name": "vc6-debug",
@@ -470,6 +501,13 @@
             "configuration": "Debug"
         },
         {
+            "name": "win64-profile",
+            "configurePreset": "win64-profile",
+            "displayName": "Build Windows 64bit Tracy Profile",
+            "description": "Build Windows 64bit Tracy Profile",
+            "configuration": "RelWithDebInfo"
+        },
+        {
             "name": "unix",
             "configurePreset": "unix",
             "displayName": "Build Unix 32bit VCPKG Release",
@@ -499,6 +537,18 @@
             "configurePreset": "linux64-deploy",
             "displayName": "Build Linux 64-bit DXVK/SDL3/MiniAudio Release",
             "description": "Build Linux 64-bit with DXVK graphics, SDL3 windowing, and MiniAudio audio (recommended)"
+        },
+        {
+            "name": "linux64-profile",
+            "configurePreset": "linux64-profile",
+            "displayName": "Build Linux 64-bit Tracy Profile",
+            "description": "Build Linux 64-bit with Tracy profiling enabled"
+        },
+        {
+            "name": "macos-profile",
+            "configurePreset": "macos-profile",
+            "displayName": "Build macOS arm64 Tracy Profile",
+            "description": "Build macOS arm64 with Tracy profiling enabled"
         },
         {
             "name": "linux64-openal",
@@ -621,19 +671,6 @@
                 {
                     "type": "build",
                     "name": "vc6-debug"
-                }
-            ]
-        },
-        {
-            "name": "vc6-profile",
-            "steps": [
-                {
-                    "type": "configure",
-                    "name": "vc6-profile"
-                },
-                {
-                    "type": "build",
-                    "name": "vc6-profile"
                 }
             ]
         },

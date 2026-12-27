@@ -60,6 +60,7 @@
 #include "Common/ScoreKeeper.h"
 #include "Common/Team.h"
 #include "Common/Upgrade.h"
+#include "GeneralsX/AI/IAIStrategy.h"
 
 // ----------------------------------------------------------------------------------------------
 
@@ -460,6 +461,7 @@ public:
 
 	// GeneralsX @feature fbraz3 12/05/2026 Enable or disable Maverick AI on this player's AI controller
 	void setMaverickAIPlayer(Bool isMaverick);
+	void setAIStrategyType(GeneralsX::AI::AIStrategyType type);
 
 	/// Have the ai check for bridges.
 	virtual Bool checkBridges(Object *unit, Waypoint *way);
@@ -633,8 +635,6 @@ public:
 	Bool isPlayerDead() const; // Favor !isPlayerActive() - this is used so OCLs don't give us stuff after death.
 	Bool isPlayerActive() const; // Player is alive and not observer. !isPlayerActive() is synonymous with observing.
 
-	Bool didPlayerPreorder() const { return m_isPreorder; }
-
 	/// Grab the scorekeeper so we can score up in here!
 	ScoreKeeper* getScoreKeeper() { return &m_scoreKeeper; }
 
@@ -803,7 +803,6 @@ private:
 	Bool									m_canBuildUnits;		///< whether the current player is allowed to build units
 	Bool									m_canBuildBase;			///< whether the current player is allowed to build Base buildings
 	Bool									m_observer;
-	Bool									m_isPreorder;
 	Real									m_skillPointsModifier;	///< Multiplied by skill points before they are applied
 
 	Bool									m_listInScoreScreen;	///< should this player be listed in the score screen or not.

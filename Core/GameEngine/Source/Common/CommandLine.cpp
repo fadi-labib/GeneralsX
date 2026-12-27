@@ -35,13 +35,18 @@
 #include "Common/CRCDebug.h"
 #include "Common/GameCommon.h"
 #include "Common/Recorder.h"
-#include "Common/LocalFileSystem.h"
+#include "Common/FileSystem.h"
 #include "Common/version.h"
 #include "Common/WorkingDirectory.h"
 #include "GameClient/ClientInstance.h"
 #include "GameClient/TerrainVisual.h" // for TERRAIN_LOD_MIN definition
 #include "GameClient/GameText.h"
 #include "GameNetwork/NetworkDefs.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
+#include "GraphicsDriver/GraphicsDriver.h"
+
+#include <errno.h>
+#include <limits.h>
 
 
 
@@ -444,6 +449,29 @@ Int parseHeadless(char *args[], int num)
 	return 1;
 }
 
+// GeneralsX @feature Mr. Meeseeks 24/12/2026 Enable lightweight runtime performance telemetry via -perfStats [csv_path]
+Int parsePerfStats(char *args[], int num)
+{
+	if (num > 1 && args[1] != nullptr && args[1][0] != '\0' && args[1][0] != '-')
+	{
+		GeneralsX::Diagnostics::PerfStats::enable(args[1]);
+		return 2;
+	}
+	GeneralsX::Diagnostics::PerfStats::enable();
+	return 1;
+}
+
+// GeneralsX @feature Mr. Meeseeks 08/12/2026 Select graphics driver via -graphicsDriver <id>
+Int parseGraphicsDriver(char *args[], int num)
+{
+	if (num > 1 && args[1] != nullptr && args[1][0] != '\0')
+	{
+		GeneralsX::Graphics::setCommandLineGraphicsDriver(args[1]);
+		return 2;
+	}
+	return 1;
+}
+
 Int parseReplay(char *args[], int num)
 {
 	if (num > 1)
@@ -519,6 +547,24 @@ Int parseGeneralsAssetPath(char *args[], int num)
 }
 #endif
 
+Int parseDataDir(char* args[], int num)
+{
+	if (num > 1)
+	{
+		// An empty folder would load the game folder a second time.
+		AsciiString dataDir = args[1];
+		if (dataDir.isNotEmpty())
+		{
+			// The archive loader appends the file mask straight to the folder, so it needs the separator.
+			FileSystem::ensureTrailingPathSeparatorInPath(dataDir);
+			TheWritableGlobalData->m_dataDirs.push_back(dataDir);
+		}
+
+		return 2;
+	}
+
+	return 1;
+}
 Int parseXRes(char *args[], int num)
 {
 	if (num > 1)
@@ -734,10 +780,92 @@ Int parseDisplayDebug(char *args[], int)
 
 	return 1;
 }
+
+static Bool s_hasSaveTo = FALSE;
+
+static Bool isReservedSaveFilename(const char *filename)
+{
+	const char *reservedNames[] = {
+		"CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+	};
+	// Windows reserves device names even when followed by an extension.
+	size_t baseLength = strcspn(filename, ".");
+	while (baseLength > 0 && filename[baseLength - 1] == ' ')
+	{
+		--baseLength;
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(reservedNames); ++i)
+	{
+		if (baseLength == strlen(reservedNames[i]) && strnicmp(filename, reservedNames[i], baseLength) == 0)
+		{
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+Int parseSaveAtFrame(char *args[], int num)
+{
+	if (num <= 1)
+	{
+		printf("Missing frame number for -saveatframe\n");
+		exit(1);
+	}
+
+	if (!TheGlobalData->m_simulateReplays.empty())
+	{
+		printf("-saveatframe cannot be used with -replay\n");
+		exit(1);
+	}
+
+	char *end;
+	errno = 0;
+	const long frame = strtol(args[1], &end, 10);
+	if (errno == ERANGE || end == args[1] || *end != '\0' || frame <= 0 || frame > INT_MAX)
+	{
+		printf("Invalid frame number for -saveatframe: '%s'\n", args[1]);
+		exit(1);
+	}
+
+	TheWritableGlobalData->m_saveAtFrame = static_cast<Int>(frame);
+	return 2;
+}
+
+Int parseSaveTo(char *args[], int num)
+{
+	if (num <= 1 || args[1][0] == '\0' || args[1][0] == '-')
+	{
+		printf("Missing filename for -saveto\n");
+		exit(1);
+	}
+
+	if (strpbrk(args[1], "/\\:") != nullptr || strcmp(args[1], ".") == 0 || strcmp(args[1], "..") == 0)
+	{
+		printf("-saveto requires a filename without a directory\n");
+		exit(1);
+	}
+
+	if (isReservedSaveFilename(args[1]))
+	{
+		printf("-saveto cannot use a reserved Windows device name\n");
+		exit(1);
+	}
+
+	AsciiString filename = args[1];
+	if (!filename.endsWithNoCase(".sav"))
+	{
+		filename.concat(".sav");
+	}
+	TheWritableGlobalData->m_saveToFile = filename;
+	s_hasSaveTo = TRUE;
+	return 2;
+}
+
 #endif
 
-// GeneralsX @build dx8wasm - parseFile is needed by the browser (release) build to
-// launch a map from the command line, so it lives outside the RTS_DEBUG guard.
+// GeneralsX @build dx8wasm - the release browser build launches maps from the command line.
 #if defined(RTS_DEBUG) || defined(__EMSCRIPTEN__)
 Int parseFile(char *args[], int num)
 {
@@ -745,6 +873,11 @@ Int parseFile(char *args[], int num)
 	{
 		TheWritableGlobalData->m_initialFile = args[1];
 		ConvertShortMapPathToLongMapPath(TheWritableGlobalData->m_initialFile);
+
+		// GeneralsX @bugfix fadi-labib 24/12/2026 Skip the movies here, because the Intro
+		// reads these flags when GameClient is created, before GameEngine::init handles the map.
+		TheWritableGlobalData->m_playIntro = FALSE;
+		TheWritableGlobalData->m_playSizzle = FALSE;
 	}
 	return 2;
 }
@@ -1242,9 +1375,8 @@ Int parseRunAhead( char *args[], Int num )
 {
 	if (num > 2)
 	{
-		MIN_RUNAHEAD = atoi(args[1]);
-		MAX_FRAMES_AHEAD = atoi(args[2]);
-		FRAME_DATA_LENGTH = (MAX_FRAMES_AHEAD + 1)*2;
+		// GeneralsX @feature Captain97r 12/12/2026 Keep explicit runahead bounds in ticks across network sessions.
+		overrideNetworkRunAhead(atoi(args[1]), atoi(args[2]));
 	}
 	return 3;
 }
@@ -1430,15 +1562,14 @@ Int parseMod(char *args[], Int num)
 		}
 		else
 		{
+#if RTS_GENERALS
+			// TheSuperHackers @info L3-M 12/12/2026 GameData.ini has not set the user data folder yet.
+			modPath.format("%s%s", GlobalData::getDefaultUserDataPath().str(), args[1]);
+#else
 			modPath.format("%s%s", TheGlobalData->getPath_UserData().str(), args[1]);
+#endif
 		}
 		DEBUG_LOG(("Looking for mod '%s'", modPath.str()));
-
-		if (!TheLocalFileSystem->doesFileExist(modPath.str()))
-		{
-			DEBUG_LOG(("Mod does not exist."));
-			return 2; // no such file/dir.
-		}
 
 		// now check for dir-ness
 		struct _stat statBuf;
@@ -1450,17 +1581,16 @@ Int parseMod(char *args[], Int num)
 
 		if (statBuf.st_mode & _S_IFDIR)
 		{
-			if (!modPath.endsWith("\\") && !modPath.endsWith("/"))
-				modPath.concat('\\');
+			FileSystem::ensureTrailingPathSeparatorInPath(modPath);
 			DEBUG_LOG(("Mod dir is '%s'.", modPath.str()));
-			TheWritableGlobalData->m_modDir = modPath;
+			TheWritableGlobalData->m_modDirs.push_back(modPath);
 		}
 		else
 		{
 			DEBUG_LOG(("Mod file is '%s'.", modPath.str()));
-			TheWritableGlobalData->m_modBIG = modPath;
 		}
 
+		TheWritableGlobalData->m_modPaths.push_back(modPath);
 		return 2;
 	}
 	return 1;
@@ -1526,6 +1656,12 @@ static CommandLineParam paramsForStartup[] =
 	// This runs the game without a window, graphics, input and audio. You can combine this with -replay
 	{ "-headless", parseHeadless },
 
+	// GeneralsX @feature Mr. Meeseeks 08/12/2026 Select modular graphics driver ("auto", "dxvk", "d3d8to9", "d3d8", "webgpu", "null")
+	{ "-graphicsDriver", parseGraphicsDriver },
+
+	// GeneralsX @feature Mr. Meeseeks 24/12/2026 Enable lightweight runtime perf telemetry ("-perfStats" or "-perfStats path.csv")
+	{ "-perfStats", parsePerfStats },
+
 	// TheSuperHackers @feature helmutbuhler 13/04/2025
 	// Play back a replay. Pass the filename including .rep afterwards.
 	// You can pass this multiple times to play back multiple replays.
@@ -1549,6 +1685,14 @@ static CommandLineParam paramsForStartup[] =
 #if RTS_ZEROHOUR
 	{ "-generalsAssetPath", parseGeneralsAssetPath },
 #endif
+	// TheSuperHackers @feature CryoTheRenegade 17/10/2026
+	// Load .big files from this folder after the game folder. Repeat it for more folders. Earlier folders take priority.
+	// In Zero Hour, the Generals InstallPath registry folder loads after them. Relative paths are resolved from the working directory.
+	{ "-dataDir", parseDataDir },
+
+	// TheSuperHackers @bugfix L3-M 12/12/2026 Load mod BIG files before game BIG files.
+	// TheSuperHackers @feature L3-M 12/12/2026 Repeat -mod for each BIG file or folder. Earlier mods take priority.
+	{ "-mod", parseMod },
 };
 
 // Parsed on its own, before GameData.ini is loaded, so the mod's archives are mounted
@@ -1677,6 +1821,9 @@ static CommandLineParam paramsForEngineInit[] =
 	{ "-munkee", parseMunkee },
 	{ "-displayDebug", parseDisplayDebug },
 	{ "-file", parseFile },
+	// TheSuperHackers @feature bobtista 14/08/2026 Save at a chosen logic frame and quit for unattended save/load tests.
+	{ "-saveatframe", parseSaveAtFrame },
+	{ "-saveto", parseSaveTo },
 
 //	{ "-preload", parsePreload },
 
@@ -1844,6 +1991,9 @@ void CommandLine::parseCommandLineForStartup()
 		return;
 	TheWritableGlobalData->m_commandLineData.m_hasParsedCommandLineForStartup = true;
 
+	// GeneralsX @feature Mr. Meeseeks 24/12/2026 Initialize perf telemetry from environment before CLI overrides
+	GeneralsX::Diagnostics::PerfStats::initializeFromEnv();
+
 	parseCommandLine(paramsForStartup, ARRAY_SIZE(paramsForStartup),
 		TheWritableGlobalData->m_commandLineData.m_parsedArguments);
 
@@ -1880,4 +2030,12 @@ void CommandLine::parseCommandLineForEngineInit()
 
 	parseCommandLine(paramsForEngineInit, ARRAY_SIZE(paramsForEngineInit),
 		TheWritableGlobalData->m_commandLineData.m_parsedArguments);
+
+#if defined(RTS_DEBUG)
+	if (s_hasSaveTo && TheGlobalData->m_saveAtFrame <= 0)
+	{
+		printf("-saveto requires -saveatframe\n");
+		exit(1);
+	}
+#endif
 }
