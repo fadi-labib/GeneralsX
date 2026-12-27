@@ -2376,15 +2376,14 @@ void AIPlayer::buildBySupplies(Int minimumCash, const AsciiString& thingName)
 			}
 			if (!valid && isMaverickAI() && tTemplate->isKindOf(KINDOF_CASH_GENERATOR) && aiRates(m_player).m_mavSupplySkip)
 			{
-				// GeneralsX @bugfix No legal site. Queuing it anyway put an impossible building first in the build list, and
-				// Maverick repeated this whole search (up to 96 ms) every 15 seconds. Leave this supply alone for 2 minutes.
-				TheTerrainVisual->removeAllBibs();
+				// GeneralsX @bugfix No legal site close by. It is still queued below, because buildStructureWithDozer looks
+				// further out, but Maverick must not repeat this search (up to 96 ms) every 15 seconds: look at this supply
+				// again in 2 minutes.
 				Int slot = 0;
 				for (Int i = 1; i < MAX_BLOCKED_SUPPLIES; ++i)
 					if (m_blockedSupplyUntil[i] < m_blockedSupplyUntil[slot]) slot = i;
 				m_blockedSupply[slot] = bestSupplyWarehouse->getID();
 				m_blockedSupplyUntil[slot] = TheGameLogic->getFrame() + 120*LOGICFRAMES_PER_SECOND;
-				return;
 			}
 		}
 		if (valid)

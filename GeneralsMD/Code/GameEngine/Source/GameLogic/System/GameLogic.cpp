@@ -2226,7 +2226,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	}
 
 #ifdef __EMSCRIPTEN__
-	if( TheGlobalData->m_wasmPreloadSides && !TheGlobalData->m_preloadAssets )
+	if( TheGlobalData->m_wasmPreloadSides && !TheGlobalData->m_preloadAssets && m_gameMode != GAME_SHELL )
 	{
 		const double preloadStart = emscripten_get_now();
 		const double preloadHeap = (double)mallinfo().uordblks;

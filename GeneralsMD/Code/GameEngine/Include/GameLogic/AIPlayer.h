@@ -312,7 +312,7 @@ protected:
 	Int				m_tacticsTimer;
 	Int				m_retreatTimer;
 	enum { MAX_BLOCKED_SUPPLIES = 8 };
-	ObjectID		m_blockedSupply[MAX_BLOCKED_SUPPLIES];			///< Maverick: supplies with no legal site for a supply center near them
+	ObjectID		m_blockedSupply[MAX_BLOCKED_SUPPLIES];			///< Maverick: supplies where the last search found no legal site for a supply center
 	UnsignedInt	m_blockedSupplyUntil[MAX_BLOCKED_SUPPLIES];	///< ... and the frame to look again. Not saved: a loaded game just looks again.
 	Int				m_captureTimer;
 	Int				m_hijackTimer;
