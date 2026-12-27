@@ -80,6 +80,9 @@ Bool PathfindCell::startPathfind( PathfindCell *goalCell  )
 	m_info->m_nextOpen = nullptr;
 	m_info->m_prevOpen = nullptr;
 	m_info->m_pathParent = nullptr;
+#if RETAIL_COMPATIBLE_PATHFINDING
+	PathfindOpenListIndex::forget(m_info);
+#endif
 	m_info->m_costSoFar = 0;		// start node, no cost to get here
 	m_info->m_totalCost = 0;
 	if (goalCell) {
@@ -497,6 +500,8 @@ void PathfindCell::forwardInsertionSortRetailCompatible(PathfindCellList& list)
 		list.m_head = this;
 		m_info->m_prevOpen = nullptr;
 		m_info->m_nextOpen = nullptr;
+		PathfindOpenListIndex::begin();
+		PathfindOpenListIndex::add(m_info);
 		return;
 	}
 
@@ -504,18 +509,48 @@ void PathfindCell::forwardInsertionSortRetailCompatible(PathfindCellList& list)
 	PathfindCell* currentCell = list.m_head;
 	PathfindCell* previousCell = nullptr;
 	UnsignedInt cellCount = 0;
-	while (currentCell && cellCount < PATHFIND_CELLS_PER_FRAME && currentCell->m_info->m_totalCost <= m_info->m_totalCost)
-	{
-		// Prevent a retail crash where a pathfindCell has an m_info with a dangling nextOpen pointer
-		if (currentCell->m_info->m_nextOpen && !currentCell->m_info->m_nextOpen->m_cell->m_info)
-		{
-			currentCell->m_info->m_nextOpen->m_cell = nullptr;
-			currentCell->m_info->m_nextOpen = nullptr;
-		}
 
-		cellCount++;
-		previousCell = currentCell;
-		currentCell = currentCell->getNextOpen();
+	if (PathfindOpenListIndex::isValid()
+		&& (PathfindOpenListIndex::isTracked(m_info) || !list.m_head->m_info || !PathfindOpenListIndex::isTracked(list.m_head->m_info)))
+	{
+		// Not the list the index was built for.
+		PathfindOpenListIndex::invalidate();
+	}
+
+	// GeneralsX @performance Look the position up instead of walking to it. Below PATHFIND_CELLS_PER_FRAME entries
+	// the walk always ends behind the last entry whose cost is not higher; above it the walk can give up early.
+	if (PathfindOpenListIndex::isValid() && PathfindOpenListIndex::getCount() < PATHFIND_CELLS_PER_FRAME)
+	{
+		if (PathfindCellInfo* last = PathfindOpenListIndex::findLastNotAbove(m_info->m_totalCost))
+		{
+			previousCell = last->m_cell;
+			currentCell = previousCell->getNextOpen();
+		}
+	}
+	else
+	{
+		while (currentCell && cellCount < PATHFIND_CELLS_PER_FRAME && currentCell->m_info->m_totalCost <= m_info->m_totalCost)
+		{
+			// Prevent a retail crash where a pathfindCell has an m_info with a dangling nextOpen pointer
+			if (currentCell->m_info->m_nextOpen && !currentCell->m_info->m_nextOpen->m_cell->m_info)
+			{
+				currentCell->m_info->m_nextOpen->m_cell = nullptr;
+				currentCell->m_info->m_nextOpen = nullptr;
+			}
+
+			cellCount++;
+			previousCell = currentCell;
+			currentCell = currentCell->getNextOpen();
+		}
+	}
+
+	if (PathfindOpenListIndex::isValid())
+	{
+		// A walk that gave up early leaves the list unsorted.
+		if (currentCell && currentCell->m_info->m_totalCost <= m_info->m_totalCost)
+			PathfindOpenListIndex::invalidate();
+		else
+			PathfindOpenListIndex::add(m_info);
 	}
 
 	if (currentCell)
@@ -644,6 +679,10 @@ void PathfindCell::putOnSortedOpenList( PathfindCellList &list )
 	}
 #endif
 
+#if RETAIL_COMPATIBLE_PATHFINDING
+	PathfindOpenListIndex::invalidate();
+#endif
+
 	// TheSuperHackers @performance Mauller 20/03/2026 Implement reverse insertion sorting.
 	// Long and complex paths often append PathfindCell's, with high total path costs, to the open list.
 	// Appending and reverse traversal allow faster insertion of these cells, reducing pathfinding overhead by 50 - 66%.
@@ -660,6 +699,9 @@ void PathfindCell::removeFromOpenList( PathfindCellList &list )
 {
 	DEBUG_ASSERTCRASH(m_info, ("Has to have info."));
 	DEBUG_ASSERTCRASH(m_info->m_closed==FALSE && m_info->m_open==TRUE, ("Serious error - Invalid flags. jba"));
+#if RETAIL_COMPATIBLE_PATHFINDING
+	PathfindOpenListIndex::remove(m_info);
+#endif
 	if (m_info->m_nextOpen)
 		m_info->m_nextOpen->m_prevOpen = m_info->m_prevOpen;
 	else {
@@ -681,6 +723,9 @@ void PathfindCell::removeFromOpenList( PathfindCellList &list )
 Int PathfindCell::releaseOpenList( PathfindCellList &list )
 {
 	Int count = 0;
+#if RETAIL_COMPATIBLE_PATHFINDING
+	PathfindOpenListIndex::invalidate();
+#endif
 	while (list.m_head) {
 		count++;
 		DEBUG_ASSERTCRASH(list.m_head->m_info, ("Has to have info."));
