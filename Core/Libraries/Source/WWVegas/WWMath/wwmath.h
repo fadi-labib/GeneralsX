@@ -88,6 +88,17 @@ extern float _FastAsinTable[ARC_TABLE_SIZE];
 extern float _FastSinTable[SIN_TABLE_SIZE];
 extern float _FastInvSinTable[SIN_TABLE_SIZE];
 
+// GeneralsX @performance GameMath computes square roots one bit at a time in integer code. IEEE 754 requires the
+// square root to be correctly rounded, GameMath's is, and so is WebAssembly's f32.sqrt/f64.sqrt instruction, which
+// these builtins compile to. The result has the same bits, so the simulation stays in step with native builds.
+#if defined(__wasm__)
+#define WWMATH_SQRTF(x) __builtin_sqrtf(x)
+#define WWMATH_SQRT(x) __builtin_sqrt(x)
+#else
+#define WWMATH_SQRTF(x) gm_sqrtf(x)
+#define WWMATH_SQRT(x) gm_sqrt(x)
+#endif
+
 /*
 ** Some simple math functions which work on the built-in types.
 ** Include the various other header files in the WWMATH library
@@ -237,7 +248,7 @@ WWINLINE float WWMath::Powf(float x, float y)
 WWINLINE float WWMath::Sqrt(float x)
 {
 #if USE_DETERMINISTIC_MATH
-	return gm_sqrtf(x);
+	return WWMATH_SQRTF(x);
 #else
 	return sqrtf(x);
 #endif
@@ -246,7 +257,7 @@ WWINLINE float WWMath::Sqrt(float x)
 WWINLINE double WWMath::Sqrt(double x)
 {
 #if USE_DETERMINISTIC_MATH
-	return gm_sqrt(x);
+	return WWMATH_SQRT(x);
 #else
 	return sqrt(x);
 #endif
@@ -255,7 +266,7 @@ WWINLINE double WWMath::Sqrt(double x)
 WWINLINE float WWMath::Sqrtf(float x)
 {
 #if USE_DETERMINISTIC_MATH
-	return gm_sqrtf(x);
+	return WWMATH_SQRTF(x);
 #else
 	return sqrtf(x);
 #endif
@@ -264,7 +275,7 @@ WWINLINE float WWMath::Sqrtf(float x)
 WWINLINE float WWMath::Inv_Sqrt_Legacy(float a)
 {
 #if USE_DETERMINISTIC_MATH
-	return 1.0f / gm_sqrtf(a);
+	return 1.0f / WWMATH_SQRTF(a);
 
 #elif defined(_MSC_VER) && defined(_M_IX86)
 	// Some 30% faster inverse square root than regular C++ compiled, from Intel's math library
