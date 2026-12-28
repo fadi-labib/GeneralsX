@@ -34,6 +34,9 @@
 #include "Common/GameEngine.h"
 //#include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/udp.h"
+#if defined(__linux__) || defined(__APPLE__)
+#include "udp_send.h"
+#endif
 
 // The browser has no UDP sockets — the Emscripten build replaces this whole
 // translation unit with WebUDP.cpp (a JS peer-mesh bridge over WebRTC). Compile
@@ -285,7 +288,8 @@ Int UDP::SetBlocking(Int block)
 }
 
 
-Int UDP::Write(const unsigned char *msg,UnsignedInt len,UnsignedInt IP,UnsignedShort port)
+// GeneralsX @bugfix Captain97r 27/12/2026 Windows already binds the lobby socket to the selected address.
+Int UDP::Write(const unsigned char *msg, UnsignedInt len, UnsignedInt IP, UnsignedShort port, UnsignedInt sourceIP)
 {
 #if defined(__EMSCRIPTEN__)
 	if ((IP == 0) || (port == 0)) return ADDRNOTAVAIL;
@@ -307,7 +311,12 @@ Int UDP::Write(const unsigned char *msg,UnsignedInt len,UnsignedInt IP,UnsignedS
   to.sin_family=AF_INET;
 
   ClearStatus();
-  retval=sendto(fd,(const char *)msg,len,0,(struct sockaddr *)&to,sizeof(to));
+#if defined(__linux__) || defined(__APPLE__)
+  if (sourceIP)
+    retval = sendFromIPv4(fd, msg, len, to, sourceIP);
+  else
+#endif
+    retval=sendto(fd,(const char *)msg,len,0,(struct sockaddr *)&to,sizeof(to));
 
   if (retval==SOCKET_ERROR)
 	{

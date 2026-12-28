@@ -142,9 +142,11 @@ Int UDP::SetBlocking(Int block)
 
 // Route one datagram to the mesh. IP/port are host byte order. Returns the
 // number of bytes "sent" (== len) or a negative sockStat on error, matching the
-// native contract Transport checks (>0 means success).
-Int UDP::Write(const unsigned char *msg, UnsignedInt len, UnsignedInt IP, UnsignedShort port)
+// native contract Transport checks (>0 means success). sourceIP picks one of a
+// native host's addresses; a page has only its room's virtual IP, so it is unused.
+Int UDP::Write(const unsigned char *msg, UnsignedInt len, UnsignedInt IP, UnsignedShort port, UnsignedInt sourceIP)
 {
+	(void)sourceIP;
 	if (IP == 0 || port == 0) return ADDRNOTAVAIL;
 	if (fd == 0) return NOTSOCK;
 
