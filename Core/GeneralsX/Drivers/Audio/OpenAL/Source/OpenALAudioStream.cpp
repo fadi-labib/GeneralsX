@@ -99,6 +99,9 @@ bool OpenALAudioStream::bufferData(const uint8_t *data, size_t data_size, ALenum
 
 void OpenALAudioStream::update()
 {
+    if (m_paused)
+        return;
+
     ALint sourceState;
     alGetSourcei(m_source, AL_SOURCE_STATE, &sourceState);
 
@@ -190,6 +193,7 @@ void OpenALAudioStream::reset()
     }
     m_current_buffer_idx = 0;
     m_newBuffersQueued = 0;
+    m_paused = false;
 }
 
 bool OpenALAudioStream::isPlaying()

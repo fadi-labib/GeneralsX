@@ -114,6 +114,16 @@ enum { INFINITE_LOOP_COUNT = 1000000 };
 
 #define LOAD_ALC_PROC(N) N = reinterpret_cast<decltype(N)>(alcGetProcAddress(m_alcDevice, #N))
 
+// GeneralsX @bugfix fadi-labib 28/12/2026 Continue only paused sources. A stopped source would start from the beginning.
+static inline void resumeSource(ALuint source)
+{
+	ALenum state;
+	alGetSourcei(source, AL_SOURCE_STATE, &state);
+
+	if (state == AL_PAUSED)
+		alSourcePlay(source);
+}
+
 static inline bool sourceIsStopped(ALuint source)
 {
 	ALenum state;
@@ -635,12 +645,13 @@ void OpenALAudioManager::pauseAudio(AudioAffect which)
 	ScopedFPUGuard fpuGuard;
 	std::list<PlayingAudio*>::iterator it;
 
+	// GeneralsX @bugfix fadi-labib 28/12/2026 Pause the sources. A stopped one counts as finished, so loops started again.
 	PlayingAudio* playing = NULL;
 	if (BitIsSet(which, AudioAffect_Sound)) {
 		for (it = m_playingSounds.begin(); it != m_playingSounds.end(); ++it) {
 			playing = *it;
 			if (playing) {
-				alSourceStop(playing->m_source);
+				alSourcePause(playing->m_source);
 			}
 		}
 	}
@@ -649,7 +660,7 @@ void OpenALAudioManager::pauseAudio(AudioAffect which)
 		for (it = m_playing3DSounds.begin(); it != m_playing3DSounds.end(); ++it) {
 			playing = *it;
 			if (playing) {
-				alSourceStop(playing->m_source);
+				alSourcePause(playing->m_source);
 			}
 		}
 	}
@@ -708,7 +719,7 @@ void OpenALAudioManager::resumeAudio(AudioAffect which)
 		for (it = m_playingSounds.begin(); it != m_playingSounds.end(); ++it) {
 			playing = *it;
 			if (playing) {
-				alSourcePlay(playing->m_source);
+				resumeSource(playing->m_source);
 			}
 		}
 	}
@@ -717,7 +728,7 @@ void OpenALAudioManager::resumeAudio(AudioAffect which)
 		for (it = m_playing3DSounds.begin(); it != m_playing3DSounds.end(); ++it) {
 			playing = *it;
 			if (playing) {
-				alSourcePlay(playing->m_source);
+				resumeSource(playing->m_source);
 			}
 		}
 	}
@@ -737,7 +748,9 @@ void OpenALAudioManager::resumeAudio(AudioAffect which)
 						continue;
 					}
 				}
-				alSourcePlay(playing->m_stream->getSource());
+				if (playing->m_stream && playing->m_stream->isPaused()) {
+					playing->m_stream->play();
+				}
 			}
 		}
 	}
@@ -2265,7 +2278,7 @@ Bool OpenALAudioManager::killLowestPrioritySoundImmediately(AudioEventRTS* event
 				{
 					//Release this 3D sound channel immediately because we are going to play another sound in it's place.
 					releasePlayingAudio(playing);
-					m_playing3DSounds.erase(it);
+					m_playingSounds.erase(it);
 					return TRUE;
 				}
 			}
@@ -2531,8 +2544,9 @@ void OpenALAudioManager::processPlayingList(void)
 				}
 				else
 				{
-					Real volForConsideration = getEffectiveVolume(playing->m_audioEventRTS.Peek());
-					volForConsideration /= (m_sound3DVolume > 0.0f ? m_soundVolume : 1.0f);
+					// GeneralsX @bugfix fadi-labib 28/12/2026 Judge the volume of the sound without the volume settings.
+					// Otherwise a muted loop is removed and does not come back, and ambient sounds restart all the time.
+					const Real volForConsideration = playing->m_audioEventRTS->getVolume() * playing->m_audioEventRTS->getVolumeShift();
 					// GeneralsX @bugfix BenderAI 11/03/2026 - guard against null getAudioEventInfo()
 				const AudioEventInfo* pai = (playing->m_audioEventRTS ? playing->m_audioEventRTS->getAudioEventInfo() : nullptr);
 				Bool playAnyways = pai && (BitIsSet(pai->m_type, ST_GLOBAL) || pai->m_priority == AP_CRITICAL);

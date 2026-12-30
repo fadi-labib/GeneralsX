@@ -51,8 +51,10 @@ public:
     void update() override;
     void reset() override;
 
-    void play() override { alSourcePlay(m_source); }
-    void pause() override { alSourcePause(m_source); }
+    // GeneralsX @bugfix fadi-labib 28/12/2026 Remember the pause, because update() starts a source that does not play.
+    void play() override { m_paused = false; alSourcePlay(m_source); }
+    void pause() override { m_paused = true; alSourcePause(m_source); }
+    bool isPaused() const { return m_paused; }
     void stop() override { alSourceStop(m_source); }
 
     void setVolume(float vol) override { alSourcef(m_source, AL_GAIN, vol); }
@@ -63,6 +65,7 @@ protected:
     ALuint m_buffers[AL_STREAM_BUFFER_COUNT] = {};
     unsigned int m_current_buffer_idx = 0;
     unsigned int m_newBuffersQueued = 0;
+    bool m_paused = false;
 };
 
 } // namespace OpenAL
